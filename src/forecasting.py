@@ -148,6 +148,7 @@ def forecast_for_ticker(
     periods: int = 30,
     settings: dict | None = None,
     df_prophet: pd.DataFrame | None = None,
+    persist: bool = True,
 ) -> dict:
     """End-to-end Objective-4 pipeline for one stock.
 
@@ -155,6 +156,11 @@ def forecast_for_ticker(
     days ahead, saves the model + forecast CSV, and returns everything the
     caller (CLI or Flask) needs. Training from scratch each call is
     deliberate "retraining": new data -> new model.
+
+    Args:
+        persist: write the trained model + forecast CSV to disk. Evaluation
+                 passes False so a train-only model never overwrites the
+                 production model trained on the full history.
 
     Returns:
         {"forecast": DataFrame, "future": DataFrame, "model": Prophet,
@@ -168,9 +174,11 @@ def forecast_for_ticker(
     forecast = generate_forecast(model, df_prophet, periods)
 
     ensure_dirs()
-    model_path = save_model(model, ticker)
+    model_path = config.MODELS_DIR / f"{ticker}.joblib"
     forecast_path = config.RESULTS_DIR / f"{ticker}_forecast_{periods}d.csv"
-    forecast.to_csv(forecast_path, index=False)
+    if persist:
+        model_path = save_model(model, ticker)
+        forecast.to_csv(forecast_path, index=False)
 
     logger.info(
         "%s: forecast %d business days, last yhat=%.2f",
