@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Home · NSE Stock Forecaster{% endblock %}
+
+{% block content %}
+<section class="hero text-center py-5">
+  <h1 class="display-5 fw-bold mb-3">
+    Stock Market Time Series Forecasting
+    <span class="text-success">with Facebook Prophet</span>
+  </h1>
+  <p class="lead text-secondary mx-auto" style="max-width: 720px;">
+    Five years of genuine NSE daily price history, cleaned, analysed, and
+    modelled with Prophet - then deployed as an interactive Flask dashboard.
+    Pick a stock, pick a horizon, and read the uncertainty bands honestly.
+  </p>
+  <a href="/dashboard" class="btn btn-success btn-lg mt-3 px-4">
+    <i class="bi bi-speedometer2 me-2"></i>Open Dashboard
+  </a>
+</section>
+
+<section class="row g-3 mt-4">
+  {% for s in stocks %}
+  <div class="col-6 col-md-4 col-lg">
+    <a class="stock-card d-block p-3 rounded-3 text-decoration-none h-100"
+       href="/dashboard?ticker={{ s.symbol }}">
+      <div class="fs-5 fw-semibold text-white">{{ s.symbol }}</div>
+      <div class="small text-secondary">{{ s.name }}</div>
+      <div class="small text-success mt-2">Forecast &rarr;</div>
+    </a>
+  </div>
+  {% endfor %}
+</section>
+
+<section class="mt-5">
+  <h2 class="h5 mb-3">How the pipeline works</h2>
+  <div class="row g-3">
+    <div class="col-md-4">
+      <div class="p-3 rounded-3 h-100 border">
+        <h3 class="h6 text-success"><i class="bi bi-cloud-download me-1"></i>1 · Collect</h3>
+        <p class="small text-secondary mb-0">5 years of daily OHLCV data for each NSE stock is
+          downloaded from Yahoo Finance through the <em>unofficial</em> yfinance library.</p>
+      </div>
+    </div>
+    <div class="col-md-4">
+      <div class="p-3 rounded-3 h-100 border">
+        <h3 class="h6 text-success"><i class="bi bi-funnel me-1"></i>2 · Clean</h3>
+        <p class="small text-secondary mb-0">Duplicates, missing values, and invalid prices are
+          removed; the result is a Prophet-ready <code>ds / y</code> dataset.</p>
+      </div>
+    </div>
+    <div class="col-md-4">
+      <div class="p-3 rounded-3 h-100 border">
+        <h3 class="h6 text-success"><i class="bi bi-search me-1"></i>3 · Explore</h3>
+        <p class="small text-secondary mb-0">Closing prices, open-vs-close, volume, 20/50-day
+          moving averages, and daily returns reveal the stock's character.</p>
+      </div>
+    </div>
+    <div class="col-md-6">
+      <div class="p-3 rounded-3 h-100 border">
+        <h3 class="h6 text-success"><i class="bi bi-cpu me-1"></i>4 · Forecast</h3>
+        <p class="small text-secondary mb-0">Prophet fits trend + weekly/yearly seasonality and
+          projects 7, 30, or 60 <strong>business days</strong> ahead with a 95% uncertainty band.</p>
+      </div>
+    </div>
+    <div class="col-md-6">
+      <div class="p-3 rounded-3 h-100 border">
+        <h3 class="h6 text-success"><i class="bi bi-clipboard-check me-1"></i>5 · Evaluate</h3>
+        <p class="small text-secondary mb-0">A chronological 80/20 hold-out scores MAE, RMSE and
+          MAPE against real prices - and against a naive last-price baseline.</p>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

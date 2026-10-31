@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Error {{ code }} · NSE Stock Forecaster{% endblock %}
+
+{% block content %}
+<div class="text-center py-5">
+  <div class="display-1 text-danger fw-bold">{{ code }}</div>
+  <p class="lead text-secondary">{{ message }}</p>
+  <a href="/" class="btn btn-outline-light mt-2">Back to home</a>
+</div>
+{% endblock %}
