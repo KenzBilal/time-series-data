@@ -1,0 +1,9 @@
+{
+  "framework": "flask",
+  "functions": {
+    "app.py": {
+      "maxDuration": 60,
+      "includeFiles": "private_models/**"
+    }
+  }
+}
