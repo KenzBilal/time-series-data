@@ -1,119 +1,105 @@
-"""Tests for src.data_collection - Yahoo Finance download pipeline.
-
-Unit tests are OFFLINE: yf.download is monkeypatched with realistic
-yfinance-shaped frames so results are deterministic. One integration test
-hits the real API and skips itself if the network is unavailable.
-
-Run: pytest tests/test_data_collection.py -q
 """
-from datetime import datetime
-
+Tests for src.data_collection — candle parsing and CSV persistence.
+All Upstox API calls are mocked.
+"""
 import pandas as pd
 import pytest
+from unittest.mock import patch, MagicMock
+from pathlib import Path
 
 import config
-from src import data_collection as dc
+from src.data_collection import (
+    candles_to_dataframe,
+    fetch_stock_data,
+    save_raw,
+    load_raw,
+    DataCollectionError,
+    RAW_COLUMNS,
+)
 
 
-def _fake_yf_frame(ticker="RELIANCE.NS", rows=40):
-    """Build a DataFrame shaped exactly like yfinance output:
-    Date-named index + (Price, Ticker) MultiIndex columns."""
-    dates = pd.date_range(end=datetime.today().date(), periods=rows, freq="B")
-    cols = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
-    data = {}
-    for i, col in enumerate(cols[:5]):
-        data[col] = [100.0 + i + j * 0.5 for j in range(rows)]
-    data["Volume"] = [1_000_000 + j for j in range(rows)]
-    frame = pd.DataFrame(data, index=dates)
-    frame.index.name = "Date"
-    frame.columns = pd.MultiIndex.from_product(
-        [cols, [ticker]], names=["Price", "Ticker"]
-    )
-    return frame
+def _make_candles(n: int = 10) -> list:
+    """Build synthetic candle arrays in newest-first Upstox format."""
+    import numpy as np
+    candles = []
+    for i in range(n):
+        ts = f"2026-10-{28-i:02d}T00:00:00+05:30"
+        candles.append([ts, 100.0+i, 110.0+i, 90.0+i, 105.0+i, 100_000+i*1000, 0])
+    return candles  # newest first
+
+
+class TestCandlesToDataframe:
+    def test_columns_match_raw_columns(self):
+        candles = list(reversed(_make_candles(5)))  # oldest first
+        df = candles_to_dataframe(candles)
+        assert list(df.columns) == RAW_COLUMNS
+
+    def test_sorted_oldest_first(self):
+        candles = list(reversed(_make_candles(5)))
+        df = candles_to_dataframe(candles)
+        assert df["Date"].is_monotonic_increasing
+
+    def test_no_duplicate_dates(self):
+        candles = list(reversed(_make_candles(5)))
+        # Duplicate first candle
+        candles_dup = candles + [candles[0]]
+        df = candles_to_dataframe(candles_dup)
+        assert df["Date"].nunique() == len(df)
+
+    def test_close_is_float(self):
+        candles = list(reversed(_make_candles(3)))
+        df = candles_to_dataframe(candles)
+        assert df["Close"].dtype == float
+
+    def test_preserves_ist_trading_date(self):
+        # Upstox sends 00:00+05:30; converting via UTC would shift back 1 day.
+        candles = [["2022-01-03T00:00:00+05:30", 100, 105, 99, 104, 1000, 0]]
+        df = candles_to_dataframe(candles)
+        assert df["Date"].iloc[0].strftime("%Y-%m-%d") == "2022-01-03"
+
+    def test_raises_on_empty_input(self):
+        with pytest.raises(DataCollectionError):
+            candles_to_dataframe([])
 
 
 class TestFetchStockData:
-    def test_flattens_yfinance_columns(self, monkeypatch):
-        """MultiIndex (Price, Ticker) columns must become flat OHLCV columns."""
-        monkeypatch.setattr(dc.yf, "download", lambda *a, **k: _fake_yf_frame())
-        df = dc.fetch_stock_data("RELIANCE.NS")
-        assert list(df.columns) == [
-            "Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"
-        ]
+    def _mock_client(self, candles):
+        mock = MagicMock()
+        mock.fetch_candles_chunked.return_value = list(reversed(candles))
+        return mock
 
-    def test_returns_chronological_rows(self, monkeypatch):
-        monkeypatch.setattr(dc.yf, "download", lambda *a, **k: _fake_yf_frame())
-        df = dc.fetch_stock_data("RELIANCE.NS")
-        assert df["Date"].is_monotonic_increasing
+    def test_raises_on_invalid_ticker(self):
+        with pytest.raises(Exception, match="[Uu]nknown symbol|[Ii]nvalid"):
+            fetch_stock_data("INVALID_TICKER_XYZ")
 
-    def test_raises_on_empty_response(self, monkeypatch):
-        """An empty API response must raise DataCollectionError, not pass on."""
-        monkeypatch.setattr(dc.yf, "download", lambda *a, **k: pd.DataFrame())
-        with pytest.raises(dc.DataCollectionError):
-            dc.fetch_stock_data("RELIANCE.NS")
+    def test_returns_dataframe_on_success(self):
+        candles = _make_candles(20)
+        with patch("src.data_collection.UpstoxClient") as MockClient:
+            instance = MockClient.return_value
+            instance.fetch_candles_chunked.return_value = list(reversed(candles))
+            df = fetch_stock_data("RELIANCE")
+        assert isinstance(df, pd.DataFrame)
+        assert len(df) == 20
 
-    def test_wraps_network_exception(self, monkeypatch):
-        """Network/API exceptions must surface as DataCollectionError."""
-        def boom(*a, **k):
-            raise ConnectionError("yahoo unreachable")
-        monkeypatch.setattr(dc.yf, "download", boom)
-        with pytest.raises(dc.DataCollectionError, match="unreachable"):
-            dc.fetch_stock_data("RELIANCE.NS")
-
-    def test_rejects_unknown_ticker(self):
-        from src.utils import InvalidTickerError
-        with pytest.raises(InvalidTickerError):
-            dc.fetch_stock_data("HACKED.NS")
+    def test_raises_collection_error_on_empty_response(self):
+        with patch("src.data_collection.UpstoxClient") as MockClient:
+            instance = MockClient.return_value
+            instance.fetch_candles_chunked.return_value = []
+            with pytest.raises(DataCollectionError, match="zero candles"):
+                fetch_stock_data("RELIANCE")
 
 
 class TestSaveLoadRaw:
-    def test_save_raw_writes_csv(self, monkeypatch, tmp_path):
+    def test_save_and_load_roundtrip(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "DATA_RAW_DIR", tmp_path)
-        raw = _fake_yf_frame().reset_index()
-        raw.columns = ["Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"]
-        path = dc.save_raw(raw, "RELIANCE.NS")
-        assert path.exists()
-        assert path.name == "RELIANCE.NS.csv"
-        assert len(pd.read_csv(path)) == len(raw)
+        candles = list(reversed(_make_candles(10)))
+        df = candles_to_dataframe(candles)
+        save_raw(df, "RELIANCE")
+        loaded = load_raw("RELIANCE")
+        assert len(loaded) == len(df)
+        assert list(loaded.columns) == RAW_COLUMNS
 
-    def test_load_raw_missing_file_raises(self, monkeypatch, tmp_path):
+    def test_load_raises_if_missing(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "DATA_RAW_DIR", tmp_path)
         with pytest.raises(FileNotFoundError):
-            dc.load_raw("RELIANCE.NS")
-
-
-class TestCollectAll:
-    def test_partial_failure_does_not_crash(self, monkeypatch, tmp_path):
-        """One dead ticker must not stop the others from being collected."""
-        monkeypatch.setattr(config, "DATA_RAW_DIR", tmp_path)
-
-        def fake_download(ticker, *a, **k):
-            if ticker == "TCS.NS":
-                raise ConnectionError("rate limited")
-            return _fake_yf_frame(ticker=ticker)
-
-        monkeypatch.setattr(dc.yf, "download", fake_download)
-        summary = dc.collect_all(["RELIANCE.NS", "TCS.NS", "INFY.NS"])
-        assert summary["RELIANCE.NS"]["status"] == "ok"
-        assert summary["INFY.NS"]["status"] == "ok"
-        assert summary["TCS.NS"]["status"] == "failed"
-        assert "rate limited" in summary["TCS.NS"]["message"]
-
-    def test_reports_record_counts(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config, "DATA_RAW_DIR", tmp_path)
-        monkeypatch.setattr(dc.yf, "download",
-                            lambda t, *a, **k: _fake_yf_frame(ticker=t))
-        summary = dc.collect_all(["RELIANCE.NS"])
-        assert summary["RELIANCE.NS"]["rows"] == 40
-
-
-@pytest.mark.integration
-class TestLiveYahoo:
-    def test_live_download_reliance(self):
-        """REAL network test: 1 month of RELIANCE.NS daily data must arrive."""
-        try:
-            df = dc.fetch_stock_data("RELIANCE.NS", period="1mo")
-        except dc.DataCollectionError as exc:
-            pytest.skip(f"Yahoo Finance unreachable from this network: {exc}")
-        assert len(df) > 5
-        assert df["Close"].notna().all()
+            load_raw("RELIANCE")

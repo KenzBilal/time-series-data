@@ -1,202 +1,471 @@
 """
-Module 3 - EXPLORATORY DATA ANALYSIS (EDA)
-==========================================
-Answers the question "what does this stock's history actually look like?"
-BEFORE any model is trained. EDA exposes trends, volatility, and seasonal
-rhythm - and tells us whether Prophet's trend/seasonality assumptions even
-apply.
+Module 3 — EXPLORATORY DATA ANALYSIS
+======================================
+Objective 3: Analyse historical stock prices to identify trends, fluctuations,
+and patterns using statistical analysis and Plotly/Matplotlib visualisations.
 
-What each chart reveals:
-    closing price      - the long-term trend and every crash/rally
-    open vs close      - intraday direction; many small red days = weakness
-    volume             - conviction behind moves; spikes = news/events
-    moving averages    - 20-day = short-term momentum, 50-day = trend line;
-                         "golden cross" (20 above 50) signals upsides
-    daily returns      - volatility; fat tails mean extreme days are common
+This module generates:
+  1. Descriptive statistics (mean, std, min, max, quartiles)
+  2. Historical closing price chart
+  3. OHLCV candlestick / line comparison
+  4. Trading volume bar chart
+  5. 20-day and 50-day moving average overlay
+  6. Daily percentage returns distribution
+  7. LSTM forecast chart (historical + future predictions)
+  8. Actual vs Predicted vs Baseline chart (evaluation)
 
-Inputs : clean OHLCV DataFrame (data/processed/<TICKER>.csv)
-Outputs: Plotly figures (interactive HTML in reports/figures/)
-         + descriptive statistics JSON (reports/results/)
+All Plotly figures use a consistent dark financial theme to match the
+Flask dashboard. Static Matplotlib exports go to reports/figures/.
+
+Viva Q: What is a moving average and why is it used?
+    A moving average smooths out short-term price noise to reveal the
+    underlying trend direction. A 20-day MA reacts faster to recent price
+    changes; a 50-day MA shows the longer-term trend. When the short MA
+    crosses above the long MA, it signals a potential uptrend (golden cross).
 """
+import copy
 import logging
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 import config
-from src.utils import ensure_dirs, save_json
+from src import instruments
 
 logger = logging.getLogger(__name__)
 
-# Shared dark styling so every chart matches the dashboard's look.
+# ---------------------------------------------------------------------------
+# Shared Plotly dark theme — matches the CSS dashboard palette
+# ---------------------------------------------------------------------------
 DARK_LAYOUT = dict(
     template="plotly_dark",
-    paper_bgcolor="#0b0e14",
-    plot_bgcolor="#11151f",
-    font=dict(family="Segoe UI, Ubuntu, sans-serif", color="#c9d1d9"),
-    margin=dict(l=50, r=20, t=50, b=40),
-    xaxis=dict(gridcolor="#1f2530", zerolinecolor="#1f2530"),
-    yaxis=dict(gridcolor="#1f2530", zerolinecolor="#1f2530"),
+    paper_bgcolor="#0a0d14",
+    plot_bgcolor="#12161f",
+    font=dict(family="Inter, system-ui, sans-serif", color="#d1d8e0", size=13),
+    xaxis=dict(
+        gridcolor="#1e2535",
+        linecolor="#1e2535",
+        tickcolor="#6c7a8d",
+        tickfont=dict(color="#6c7a8d"),
+    ),
+    yaxis=dict(
+        gridcolor="#1e2535",
+        linecolor="#1e2535",
+        tickcolor="#6c7a8d",
+        tickfont=dict(color="#6c7a8d"),
+        tickprefix="₹",
+    ),
+    legend=dict(
+        bgcolor="rgba(18,22,31,0.8)",
+        bordercolor="#1e2535",
+        borderwidth=1,
+    ),
+    margin=dict(l=60, r=30, t=60, b=60),
 )
 
-GREEN = "#26a69a"   # up / positive
-RED = "#ef5350"     # down / negative
+# ---------------------------------------------------------------------------
+# Descriptive statistics
+# ---------------------------------------------------------------------------
 
-
-def _styled(title: str) -> go.Figure:
-    """Create an empty figure pre-loaded with the dark theme and a title."""
-    fig = go.Figure()
-    fig.update_layout(**DARK_LAYOUT, title=dict(text=title, x=0.02))
-    return fig
-
-
-def add_moving_averages(df: pd.DataFrame, windows=(20, 50)) -> pd.DataFrame:
-    """Append rolling-mean columns MA20 / MA50 of the Close price.
-
-    The first (window-1) rows are NaN by definition: a 50-day average does
-    not exist on day 30. Never forward-fill - that would invent data.
+def descriptive_stats(df: pd.DataFrame) -> dict:
     """
+    Compute basic descriptive statistics for OHLCV data.
+
+    Returns a dict with summary stats for Open, High, Low, Close, Volume.
+    Suitable for JSON serialisation.
+    """
+    cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in df.columns]
+    stats = df[cols].describe().round(2)
+    return stats.to_dict()
+
+
+def add_moving_averages(df: pd.DataFrame) -> pd.DataFrame:
+    """Add MA_20 and MA_50 columns to the DataFrame (in-place copy)."""
     out = df.copy()
-    for w in windows:
-        out[f"MA{w}"] = out["Close"].rolling(window=w).mean()
+    if "Close" in out.columns:
+        out["MA_20"] = out["Close"].rolling(window=20).mean()
+        out["MA_50"] = out["Close"].rolling(window=50).mean()
     return out
 
 
 def daily_returns(df: pd.DataFrame) -> pd.Series:
-    """Day-over-day percentage change of Close, in percent.
-
-    The first row has no previous day, so it is dropped (not zero-filled -
-    that would invent a return).
-    """
-    return df["Close"].pct_change().mul(100.0).dropna()
+    """Compute daily percentage returns from the Close column."""
+    return df["Close"].pct_change().dropna() * 100
 
 
-def descriptive_stats(df: pd.DataFrame) -> dict:
-    """Summary statistics a finance analyst would ask for first."""
-    rets = daily_returns(df)
-    return {
-        "observations": int(len(df)),
-        "start_date": str(df["Date"].min().date()),
-        "end_date": str(df["Date"].max().date()),
-        "first_close": round(float(df["Close"].iloc[0]), 2),
-        "last_close": round(float(df["Close"].iloc[-1]), 2),
-        "mean_close": round(float(df["Close"].mean()), 2),
-        "min_close": round(float(df["Close"].min()), 2),
-        "max_close": round(float(df["Close"].max()), 2),
-        "std_close": round(float(df["Close"].std()), 2),
-        "total_return_pct": round(
-            float((df["Close"].iloc[-1] / df["Close"].iloc[0] - 1) * 100), 2
-        ),
-        "mean_daily_return_pct": round(float(rets.mean()), 4),
-        "daily_volatility_pct": round(float(rets.std()), 4),
-        "avg_volume": round(float(df["Volume"].mean()), 0),
-    }
-
+# ---------------------------------------------------------------------------
+# Plotly chart builders
+# ---------------------------------------------------------------------------
 
 def closing_price_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
-    """Historical closing price - the trend line of the stock."""
-    fig = _styled(f"{ticker} - Historical Closing Price (INR)")
+    """
+    Plot historical closing price as a solid line with gradient fill.
+
+    Objective 3: Visualise historical price movements.
+    """
+    company = instruments.name_of(ticker)
+    fig = go.Figure()
     fig.add_trace(go.Scatter(
-        x=df["Date"], y=df["Close"], mode="lines",
-        line=dict(color=GREEN, width=1.6), name="Close",
-        fill="tozeroy", fillcolor="rgba(38,166,154,0.08)",
+        x=df["Date"],
+        y=df["Close"],
+        mode="lines",
+        name="Close Price",
+        line=dict(color="#00c896", width=2),
+        fill="tozeroy",
+        fillcolor="rgba(0,200,150,0.08)",
+        hovertemplate="<b>%{x|%d %b %Y}</b><br>₹%{y:,.2f}<extra></extra>",
     ))
+    fig.update_layout(
+        **DARK_LAYOUT,
+        title=dict(
+            text=f"{company} ({ticker}) — Historical Closing Price",
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_title="Date",
+        yaxis_title="Close Price (₹)",
+    )
     return fig
 
 
-def open_close_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
-    """Open vs Close on one axis - who won each day, buyers or sellers?"""
-    fig = _styled(f"{ticker} - Open vs Close Price (INR)")
-    fig.add_trace(go.Scatter(
-        x=df["Date"], y=df["Open"], mode="lines",
-        line=dict(color="#7e889b", width=1.2), name="Open",
-    ))
-    fig.add_trace(go.Scatter(
-        x=df["Date"], y=df["Close"], mode="lines",
-        line=dict(color=GREEN, width=1.4), name="Close",
-    ))
-    return fig
+def ohlcv_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
+    """
+    Candlestick chart with volume bars (2-row subplot).
 
+    Objective 3: Show OHLCV patterns and volatility.
+    """
+    company = instruments.name_of(ticker)
+    fig = make_subplots(
+        rows=2, cols=1,
+        shared_xaxes=True,
+        row_heights=[0.7, 0.3],
+        vertical_spacing=0.03,
+    )
 
-def volume_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
-    """Daily trading volume - how much conviction sat behind each day."""
-    fig = _styled(f"{ticker} - Daily Trading Volume")
+    fig.add_trace(go.Candlestick(
+        x=df["Date"],
+        open=df["Open"],
+        high=df["High"],
+        low=df["Low"],
+        close=df["Close"],
+        increasing_line_color="#00c896",
+        decreasing_line_color="#ff4757",
+        name="OHLC",
+    ), row=1, col=1)
+
+    colors = ["#00c896" if c >= o else "#ff4757"
+              for c, o in zip(df["Close"], df["Open"])]
     fig.add_trace(go.Bar(
-        x=df["Date"], y=df["Volume"], name="Volume",
-        marker=dict(color="#3d5a80", opacity=0.75),
-    ))
-    fig.update_layout(yaxis=dict(tickformat=",.0f"))
+        x=df["Date"],
+        y=df["Volume"],
+        marker_color=colors,
+        opacity=0.7,
+        name="Volume",
+    ), row=2, col=1)
+
+    fig.update_layout(
+        **DARK_LAYOUT,
+        title=dict(
+            text=f"{company} ({ticker}) — OHLCV",
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_rangeslider_visible=False,
+        yaxis2=dict(
+            title="Volume",
+            gridcolor="#1e2535",
+            tickfont=dict(color="#6c7a8d"),
+            tickprefix="",
+        ),
+    )
     return fig
 
 
 def moving_averages_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
-    """Close with 20-day and 50-day moving averages overlaid."""
-    ma = add_moving_averages(df)
-    fig = _styled(f"{ticker} - Close with 20/50-Day Moving Averages")
+    """
+    Historical Close price overlaid with 20-day and 50-day moving averages.
+
+    Objective 3: Identify trend direction using MA crossover signals.
+    """
+    df_ma    = add_moving_averages(df)
+    company  = instruments.name_of(ticker)
+    fig = go.Figure()
+
     fig.add_trace(go.Scatter(
-        x=ma["Date"], y=ma["Close"], mode="lines",
-        line=dict(color="#7e889b", width=1.1), name="Close", opacity=0.7,
+        x=df_ma["Date"], y=df_ma["Close"],
+        name="Close", mode="lines",
+        line=dict(color="rgba(209,216,224,0.4)", width=1),
+        hovertemplate="Close ₹%{y:,.2f}<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
-        x=ma["Date"], y=ma["MA20"], mode="lines",
-        line=dict(color="#42a5f5", width=1.5), name="MA20 (short term)",
+        x=df_ma["Date"], y=df_ma["MA_20"],
+        name="20-Day MA", mode="lines",
+        line=dict(color="#3b82f6", width=2),
+        hovertemplate="MA20 ₹%{y:,.2f}<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
-        x=ma["Date"], y=ma["MA50"], mode="lines",
-        line=dict(color="#ffa726", width=1.5), name="MA50 (trend)",
+        x=df_ma["Date"], y=df_ma["MA_50"],
+        name="50-Day MA", mode="lines",
+        line=dict(color="#f59e0b", width=2),
+        hovertemplate="MA50 ₹%{y:,.2f}<extra></extra>",
     ))
+    fig.update_layout(
+        **DARK_LAYOUT,
+        title=dict(
+            text=f"{company} ({ticker}) — Moving Averages (20d, 50d)",
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_title="Date",
+        yaxis_title="Price (₹)",
+    )
     return fig
 
 
 def daily_returns_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
-    """Daily % returns - volatility visible as a noisy band around zero."""
-    rets = daily_returns(df)
-    fig = _styled(f"{ticker} - Daily Percentage Returns (%)")
-    colors = [GREEN if r >= 0 else RED for r in rets]
-    fig.add_trace(go.Bar(
-        x=df["Date"].iloc[rets.index], y=rets, name="Daily return %",
-        marker=dict(color=colors, opacity=0.7),
+    """
+    Histogram of daily percentage returns.
+
+    Objective 3: Understand return distribution and volatility.
+    """
+    returns = daily_returns(df)
+    company = instruments.name_of(ticker)
+    fig = go.Figure()
+    fig.add_trace(go.Histogram(
+        x=returns,
+        nbinsx=60,
+        marker_color="#5352ed",
+        opacity=0.8,
+        name="Daily Returns",
+        hovertemplate="Return: %{x:.2f}%<br>Count: %{y}<extra></extra>",
     ))
-    fig.add_hline(y=0, line_color="#c9d1d9", line_width=0.8)
+    fig.update_layout(**dict(
+        DARK_LAYOUT,
+        title=dict(
+            text=f"{company} ({ticker}) — Daily Returns Distribution",
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_title="Daily Return (%)",
+        yaxis_title="Frequency",
+        # Returns are percentages, so drop the rupee prefix from DARK_LAYOUT.
+        yaxis=dict(DARK_LAYOUT["yaxis"], tickprefix=""),
+    ))
     return fig
 
 
-def generate_eda_report(df: pd.DataFrame, ticker: str) -> dict:
-    """Build every EDA chart, save HTML figures + stats JSON, return paths.
+def lstm_forecast_figure(
+    history_df: pd.DataFrame,
+    forecast_dict: dict,
+    ticker: str,
+) -> go.Figure:
+    """
+    Plot historical Close prices plus the LSTM future forecast.
+
+    Args:
+        history_df:    Full historical DataFrame (Date + Close).
+        forecast_dict: Output of generate_future_forecast():
+                       {dates: [...], predictions: [...]}
+        ticker:        Ticker symbol.
 
     Returns:
-        {"stats": {...}, "figures": {"closing_price": Path, ...}}
+        Plotly Figure with:
+          - Historical Close (solid green line)
+          - Future Forecast  (dashed blue line)
+          - Vertical divider at last known date
     """
-    ensure_dirs()
-    builders = {
-        "closing_price": closing_price_figure,
-        "open_close": open_close_figure,
-        "volume": volume_figure,
-        "moving_averages": moving_averages_figure,
-        "daily_returns": daily_returns_figure,
+    company      = instruments.name_of(ticker)
+    forecast_dates = forecast_dict["dates"]
+    forecast_vals  = forecast_dict["predictions"]
+    last_date      = history_df["Date"].iloc[-1]
+    last_close     = history_df["Close"].iloc[-1]
+
+    # Include the last known price as the start of the forecast line
+    bridge_dates  = [last_date.strftime("%Y-%m-%d")] + forecast_dates
+    bridge_vals   = [last_close] + forecast_vals
+
+    fig = go.Figure()
+
+    # Historical
+    fig.add_trace(go.Scatter(
+        x=history_df["Date"],
+        y=history_df["Close"],
+        name="Historical Close",
+        mode="lines",
+        line=dict(color="#00c896", width=2),
+        hovertemplate="<b>%{x|%d %b %Y}</b><br>₹%{y:,.2f}<extra></extra>",
+    ))
+
+    # Forecast
+    fig.add_trace(go.Scatter(
+        x=bridge_dates,
+        y=bridge_vals,
+        name=f"LSTM Forecast ({len(forecast_dates)}d)",
+        mode="lines+markers",
+        line=dict(color="#3b82f6", width=2, dash="dash"),
+        marker=dict(size=5, color="#3b82f6"),
+        hovertemplate="<b>%{x}</b><br>Forecast ₹%{y:,.2f}<extra></extra>",
+    ))
+
+    # Vertical divider
+    fig.add_vline(
+        x=last_date.strftime("%Y-%m-%d"),
+        line=dict(color="#6c7a8d", width=1, dash="dot"),
+        annotation_text="Last Known",
+        annotation_font_color="#6c7a8d",
+    )
+
+    fig.update_layout(
+        **DARK_LAYOUT,
+        title=dict(
+            text=(
+                f"{company} ({ticker}) — LSTM Price Forecast "
+                f"({len(forecast_dates)} trading sessions)"
+            ),
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_title="Date",
+        yaxis_title="Price (₹)",
+    )
+    return fig
+
+
+def actual_vs_predicted_figure(
+    test_dates: list,
+    actual: list,
+    predicted: list,
+    baseline: list,
+    ticker: str,
+) -> go.Figure:
+    """
+    Overlay chart: Actual vs LSTM Predicted vs Naive Baseline on test set.
+
+    Used in Objective 5 (Model Evaluation) to visually assess forecast quality.
+
+    Args:
+        test_dates: List of date strings for the test period.
+        actual:     Actual Close prices.
+        predicted:  LSTM predicted prices.
+        baseline:   Naive baseline prices.
+        ticker:     Ticker symbol.
+    """
+    company = instruments.name_of(ticker)
+    fig = go.Figure()
+
+    fig.add_trace(go.Scatter(
+        x=test_dates, y=actual,
+        name="Actual", mode="lines",
+        line=dict(color="#d1d8e0", width=2),
+        hovertemplate="Actual ₹%{y:,.2f}<extra></extra>",
+    ))
+    fig.add_trace(go.Scatter(
+        x=test_dates, y=predicted,
+        name="LSTM Predicted", mode="lines",
+        line=dict(color="#00c896", width=2, dash="dash"),
+        hovertemplate="LSTM ₹%{y:,.2f}<extra></extra>",
+    ))
+    fig.add_trace(go.Scatter(
+        x=test_dates, y=baseline,
+        name="Naive Baseline", mode="lines",
+        line=dict(color="#ff4757", width=1.5, dash="dot"),
+        hovertemplate="Baseline ₹%{y:,.2f}<extra></extra>",
+    ))
+
+    fig.update_layout(
+        **DARK_LAYOUT,
+        title=dict(
+            text=f"{company} ({ticker}) — Actual vs Predicted (Test Set)",
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_title="Date",
+        yaxis_title="Close Price (₹)",
+    )
+    return fig
+
+
+def training_loss_figure(history: dict, ticker: str) -> go.Figure:
+    """
+    Plot training and validation loss curves from the Keras History object.
+
+    Objective 4: Visualise the learning progress and confirm no overfitting.
+
+    A large gap between train_loss and val_loss indicates overfitting.
+    Both curves converging indicates good generalisation.
+    """
+    company = instruments.name_of(ticker)
+    epochs  = list(range(1, len(history["loss"]) + 1))
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=epochs, y=history["loss"],
+        name="Training Loss",
+        mode="lines",
+        line=dict(color="#3b82f6", width=2),
+    ))
+    if "val_loss" in history:
+        fig.add_trace(go.Scatter(
+            x=epochs, y=history["val_loss"],
+            name="Validation Loss",
+            mode="lines",
+            line=dict(color="#f59e0b", width=2, dash="dash"),
+        ))
+
+    layout_update = copy.deepcopy(DARK_LAYOUT)
+    layout_update["yaxis"].update(
+        tickprefix="",
+        title="MSE Loss",
+    )
+    fig.update_layout(
+        **layout_update,
+        title=dict(
+            text=f"{company} ({ticker}) — LSTM Training & Validation Loss",
+            font=dict(size=15, color="#d1d8e0"),
+        ),
+        xaxis_title="Epoch",
+    )
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Matplotlib static export
+# ---------------------------------------------------------------------------
+
+def save_static_figure(fig_plotly: go.Figure, filename: str) -> Path:
+    """
+    Save a Plotly figure as a static HTML file in reports/figures/.
+
+    Args:
+        fig_plotly: Plotly Figure object.
+        filename:   Output filename (without path), e.g. 'RELIANCE_close.html'.
+
+    Returns:
+        Path of the saved file.
+    """
+    config.FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.FIGURES_DIR / filename
+    fig_plotly.write_html(str(path))
+    logger.debug("Saved figure: %s", path)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# EDA report generator
+# ---------------------------------------------------------------------------
+
+def generate_eda_report(ticker: str) -> dict:
+    """
+    Generate a complete EDA report for *ticker* using processed CSV data.
+
+    Returns:
+        dict with keys: stats, figures (dict of figure JSON strings)
+    """
+    from src.preprocessing import load_processed
+    df = load_processed(ticker)
+
+    stats  = descriptive_stats(df)
+    figs   = {
+        "close_price": closing_price_figure(df, ticker).to_json(),
+        "ohlcv":       ohlcv_figure(df, ticker).to_json(),
+        "moving_avg":  moving_averages_figure(df, ticker).to_json(),
+        "returns":     daily_returns_figure(df, ticker).to_json(),
     }
-    figures: dict[str, Path] = {}
-    for name, builder in builders.items():
-        fig = builder(df, ticker)
-        path = config.FIGURES_DIR / f"{ticker}_{name}.html"
-        fig.write_html(str(path), include_plotlyjs="cdn")
-        figures[name] = path
-
-    stats = descriptive_stats(df)
-    stats_path = save_json(stats, config.RESULTS_DIR / f"{ticker}_eda_stats.json")
-    logger.info("EDA report for %s: %d figures + %s", ticker, len(figures), stats_path)
-    return {"stats": stats, "figures": figures}
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    for tk in config.STOCKS:
-        try:
-            df = pd.read_csv(config.DATA_PROCESSED_DIR / f"{tk}.csv", parse_dates=["Date"])
-            report = generate_eda_report(df, tk)
-            print(f"{tk}: mean={report['stats']['mean_close']} "
-                  f"return={report['stats']['total_return_pct']}% "
-                  f"vol={report['stats']['daily_volatility_pct']}%")
-        except Exception as exc:
-            print(f"{tk} FAILED: {exc}")
+    return {"stats": stats, "figures": figs}

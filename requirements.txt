@@ -1,28 +1,28 @@
-# Stock Market Forecast - Python dependencies (Python 3.12)
-# Install with: uv pip install -r requirements.txt  (or pip install -r requirements.txt)
+# Time Series Data — Python dependencies (Python 3.12)
+# Upstox API V3 + Keras LSTM
+# Install: uv pip install -r requirements.txt  (or pip install -r requirements.txt)
 
-# --- Data collection ---
-yfinance>=0.2.50        # Unofficial Yahoo Finance data access library
+# --- Upstox API ---
+requests>=2.31          # Official Upstox API HTTP calls
 
 # --- Data manipulation / numerics ---
 pandas>=2.1
 numpy>=1.26,<3
 
-# --- Forecasting ---
-prophet>=1.1.5          # Facebook Prophet time series model
+# --- Deep Learning ---
+tensorflow>=2.15        # Includes Keras 3; LSTM model + training
 
-# --- Evaluation ---
-scikit-learn>=1.3       # Evaluation utilities (MAE, RMSE helpers)
+# --- Machine Learning utilities ---
+scikit-learn>=1.3       # MinMaxScaler for feature normalisation
+joblib>=1.3             # Scaler persistence (.pkl)
 
 # --- Visualisation ---
-matplotlib>=3.8
-plotly>=5.18
+plotly>=5.18            # Interactive dashboard charts
 
 # --- Web deployment ---
 flask>=3.0
 
-# --- Persistence / config ---
-joblib>=1.3
+# --- Config ---
 python-dotenv>=1.0
 
 # --- Testing ---

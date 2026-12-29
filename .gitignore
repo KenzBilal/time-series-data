@@ -9,18 +9,27 @@ venv/
 # --- Secrets / local config ---
 .env
 
-# --- Generated data (re-download or regenerate at any time) ---
+# --- Generated data (re-download from Upstox) ---
 data/raw/*.csv
 data/processed/*.csv
+data/analyses.db
+data/analyses.db-wal
+data/analyses.db-shm
 
 # --- Trained models (large binary files) ---
-models/*.joblib
+models/*.keras
 models/*.pkl
+models/*.joblib
+models/*.h5
 
 # --- Generated reports ---
 reports/figures/*.html
 reports/figures/*.png
 reports/results/*.json
+
+# --- TensorFlow / Keras ---
+*.ckpt
+checkpoint
 
 # --- Jupyter ---
 .ipynb_checkpoints/
@@ -29,3 +38,5 @@ reports/results/*.json
 .DS_Store
 .idea/
 .vscode/
+*.swp
+*~

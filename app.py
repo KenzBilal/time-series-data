@@ -1,268 +1,764 @@
 """
-Flask web application - Stock Market Time Series Forecasting dashboard
-=====================================================================
-The deployment layer of the project (Objective 5). It wires the REAL
-pipeline (collection -> preprocessing -> Prophet -> evaluation) to an HTTP
-interface: the user picks a stock and a horizon, the server trains Prophet
-on genuine Yahoo Finance history, and the browser renders interactive
-Plotly charts of history, forecast, uncertainty bands, and evaluation.
-
-No dummy predictions exist anywhere in this file - every number served by
-/api/analyze was computed by src.forecasting and src.evaluation at request
-time (then cached in memory so Prophet is not retrained on every page view).
+Flask Web Application — Time Series Data Dashboard
+===================================================
+Serves the complete NSE stock analysis & LSTM forecasting pipeline through
+a dark-themed, user-friendly web interface.
 
 Routes:
-    GET  /                     landing page
-    GET  /dashboard            the interactive dashboard
-    GET  /api/stocks           list of supported NSE stocks (JSON)
-    GET  /api/analyze?ticker=&days=   full analysis payload (JSON)
-
-Run:  python app.py   (then open http://127.0.0.1:5000)
+    GET    /                          Landing page
+    GET    /dashboard                 Main 3-tab dashboard (Opinion | Time Series | History)
+    GET    /auth/login                Redirect to Upstox OAuth (with CSRF state)
+    GET    /auth/callback             Validate state + exchange OAuth code -> store token
+    GET    /auth/logout               Clear session token
+    GET    /auth/status               JSON: authentication status
+    GET    /api/stocks                JSON: featured stocks + horizons
+    GET    /api/search                JSON: search 2,248 NSE equities
+    GET    /api/data-status           JSON: per-ticker data/model/close status
+    POST   /api/collect               Download Upstox data for ticker + preprocess
+    POST   /api/train                 Train LSTM model for ticker
+    GET    /api/forecast              Recursive LSTM forecast (+ recent history)
+    GET    /api/eda                   Plotly JSON charts (close/ohlcv/ma/returns/eval/loss)
+    GET    /api/evaluate              Cached or on-demand metrics (never auto-trains)
+    GET    /api/opinion               BUY/SELL/HOLD verdict persisted to SQLite
+    GET    /api/history               Stored analyses, newest first
+    GET    /api/analysis/<id>         Fetch one stored analysis
+    DELETE /api/analysis/<id>         Delete one stored analysis
 """
+import hmac
+import json
 import logging
+import secrets
+from datetime import datetime
 
 import pandas as pd
-from flask import Flask, jsonify, render_template, request
+from flask import (
+    Flask,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 
 import config
-from src import evaluation, exploratory_analysis, forecasting, preprocessing
+from src import instruments, opinion, store
 from src.data_collection import DataCollectionError, fetch_stock_data, save_raw
-from src.utils import InvalidTickerError, ensure_dirs, validate_ticker
+from src.evaluation import evaluate_stock
+from src.exploratory_analysis import (
+    actual_vs_predicted_figure,
+    closing_price_figure,
+    daily_returns_figure,
+    moving_averages_figure,
+    ohlcv_figure,
+    training_loss_figure,
+)
+from src.lstm_model import (
+    LSTMModelError,
+    generate_future_forecast,
+    load_model,
+    model_exists,
+    run_full_training,
+)
+from src.preprocessing import load_processed, load_scaler, preprocess_stock
+from src.upstox_client import (
+    UpstoxAuthError,
+    exchange_code_for_token,
+    get_authorization_url,
+)
+from src.utils import InvalidTickerError, ensure_dirs, load_json, validate_ticker
 
-logging.basicConfig(level=logging.INFO,
-                    format="%(levelname)s %(name)s: %(message)s")
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Flask app
+# ---------------------------------------------------------------------------
 app = Flask(__name__)
+app.secret_key = config.FLASK_SECRET_KEY
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+
 ensure_dirs()
-
-# --------------------------------------------------------------------------
-# In-memory analysis cache: Prophet needs ~1-2 s per stock, which is fine
-# once, but not on every browser refresh. Keyed by (ticker, horizon).
-# --------------------------------------------------------------------------
-_CACHE: dict = {}
-HISTORY_POINTS = 180          # chart window: last 180 trading days shown
-MAX_HORIZON = 365             # refuse absurd horizons (days)
+store.init_db()
 
 
-def clear_cache() -> None:
-    """Drop every cached analysis (used by tests and by 'Refresh data')."""
-    _CACHE.clear()
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _get_token() -> str | None:
+    """Resolve the active Upstox access token (session -> env -> None)."""
+    return session.get("access_token") or config.UPSTOX_ACCESS_TOKEN or None
 
 
-def ensure_stock_data(ticker: str) -> str:
-    """Guarantee processed (ds, y) data exists for *ticker*.
-
-    Resolution order - cheapest source first:
-        1. already-processed CSV  -> "processed"
-        2. raw CSV on disk        -> run preprocessing      -> "raw"
-        3. nothing on disk        -> download from Yahoo    -> "yahoo"
-
-    Returns:
-        Which source ultimately provided the data.
-
-    Raises:
-        DataCollectionError: Yahoo failed or returned nothing usable.
-        PreprocessingError: data exists but is unusable (too short).
-    """
-    processed_ok = (config.DATA_PROCESSED_DIR / f"{ticker}_prophet.csv").exists()
-    if processed_ok:
-        return "processed"
-
-    raw_ok = (config.DATA_RAW_DIR / f"{ticker}.csv").exists()
-    if not raw_ok:
-        # Objective 1 in action: fetch FRESH genuine data from Yahoo Finance.
-        df = fetch_stock_data(ticker, period=config.DEFAULT_PERIOD)
-        save_raw(df, ticker)
-
-    preprocessing.preprocess_stock(ticker)     # Objective 2
-    return "raw" if raw_ok else "yahoo"
-
-
-def analyze_stock(ticker: str, days: int) -> dict:
-    """Run the complete pipeline for one stock and return the API payload.
-
-    Steps (each maps to one project objective):
-        ensure_stock_data  -> Objectives 1+2 (collect + preprocess)
-        descriptive_stats  -> Objective 3    (EDA)
-        forecast_for_ticker-> Objective 4    (Prophet, retrained on all data)
-        evaluate_stock     -> Objective 5    (MAE/RMSE/MAPE vs naive baseline)
-
-    Returns a JSON-serialisable dict; the payload clearly separates
-    HISTORICAL OBSERVATIONS from FUTURE FORECASTS.
-    """
-    key = (ticker, days)
-    if key in _CACHE:
-        return _CACHE[key]
-
-    source = ensure_stock_data(ticker)
-    prophet_df = preprocessing.load_prophet(ticker)
-
-    # --- Objective 3: descriptive statistics of the traded history --------
-    clean = pd.read_csv(config.DATA_PROCESSED_DIR / f"{ticker}.csv",
-                        parse_dates=["Date"])
-    stats = exploratory_analysis.descriptive_stats(clean)
-
-    # --- Objective 4: retrain Prophet on ALL current data, forecast ahead --
-    fc = forecasting.forecast_for_ticker(ticker, periods=days,
-                                         df_prophet=prophet_df, persist=True)
-    forecast_df = fc["forecast"]
-    future = forecasting.future_only(forecast_df)
-
-    # --- Objective 5: honest evaluation on a chronological hold-out -------
-    ev = evaluation.evaluate_stock(ticker)
-
-    # --- Assemble payload --------------------------------------------------
-    history = [
-        {"ds": str(row.ds.date()), "y": round(float(row.y), 2)}
-        for row in prophet_df.tail(HISTORY_POINTS).itertuples()
-    ]
-    forecast_rows = [
-        {"ds": str(row.ds.date()),
-         "yhat": round(float(row.yhat), 2),
-         "yhat_lower": round(float(row.yhat_lower), 2),
-         "yhat_upper": round(float(row.yhat_upper), 2)}
-        for row in future.itertuples()
+def _featured_stocks() -> list[dict]:
+    return [
+        {"ticker": t, "company": instruments.name_of(t)}
+        for t in instruments.default_symbols()
     ]
 
-    last_close = float(prophet_df["y"].iloc[-1])
-    last_row = future.iloc[-1]
-    prediction = {
-        "horizon_days": days,
-        "last_close": round(last_close, 2),
-        "last_yhat": round(float(last_row["yhat"]), 2),
-        "last_yhat_lower": round(float(last_row["yhat_lower"]), 2),
-        "last_yhat_upper": round(float(last_row["yhat_upper"]), 2),
-        "first_date": str(future["ds"].iloc[0].date()),
-        "last_date": str(future["ds"].iloc[-1].date()),
-        "change_pct": round((float(last_row["yhat"]) / last_close - 1) * 100, 2),
-        "direction": "up" if float(last_row["yhat"]) >= last_close else "down",
-    }
 
-    comparison = [
-        {"ds": str(row.ds.date()),
-         "actual": round(float(row.y), 2),
-         "predicted": round(float(row.yhat), 2),
-         "baseline": round(float(row.baseline), 2)}
-        for row in ev["comparison"].itertuples()
-    ]
-
-    payload = {
-        "ticker": ticker,
-        "company": config.STOCKS[ticker],
-        "data_source": source,
-        "history": history,
-        "forecast": forecast_rows,
-        "prediction": prediction,
-        "stats": stats,
-        "comparison": comparison,
-        "metrics": {
-            "prophet": ev["prophet_metrics"],
-            "baseline": ev["baseline_metrics"],
-            "prophet_beats_baseline": ev["prophet_beats_baseline"],
-            "n_train": ev["n_train"],
-            "n_test": ev["n_test"],
-            "n_scored_days": ev["n_scored_days"],
-        },
-        "disclaimer": (
-            "Educational project. Forecasts are statistical extrapolations of "
-            "past prices, NOT investment advice. Markets can move on news, "
-            "policy and sentiment that no price-history model can see."
-        ),
-    }
-    _CACHE[key] = payload
-    return payload
+def _error(message: str, status: int = 400) -> tuple:
+    return jsonify({"success": False, "error": message}), status
 
 
-# --------------------------------------------------------------------------
-# Routes
-# --------------------------------------------------------------------------
+def _ok(payload: dict) -> tuple:
+    return jsonify({"success": True, **payload}), 200
+
+
+def _json_body() -> tuple[dict | None, tuple | None]:
+    """Parse JSON body safely; return (body, None) or (None, error_response)."""
+    if request.content_length and request.content_length > 0:
+        body = request.get_json(silent=True)
+        if body is None or not isinstance(body, dict):
+            return None, _error("Invalid JSON request body.", 400)
+        return body, None
+    return {}, None
+
+
+def _load_eval_payload(ticker: str) -> dict | None:
+    """Load Gen-2 evaluation JSON if present and shaped properly."""
+    result_path = config.RESULTS_DIR / f"{ticker}_evaluation.json"
+    if not result_path.exists():
+        return None
+    try:
+        cached = load_json(result_path)
+        if isinstance(cached, dict) and "lstm" in cached and "baseline" in cached:
+            return cached
+    except Exception:
+        pass
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Page routes
+# ---------------------------------------------------------------------------
+
 @app.route("/")
 def index():
-    """Landing page: project intro + the five NSE stocks."""
-    stocks = [{"symbol": s, "name": n} for s, n in config.STOCKS.items()]
-    return render_template("index.html", stocks=stocks)
+    """Landing page — project overview and featured stock cards."""
+    return render_template(
+        "index.html",
+        stocks=_featured_stocks(),
+        authenticated=bool(_get_token()),
+    )
 
 
 @app.route("/dashboard")
 def dashboard():
-    """Interactive dashboard; ?ticker= pre-selects a stock."""
-    stocks = [{"symbol": s, "name": n} for s, n in config.STOCKS.items()]
-    preselect = request.args.get("ticker", "")
-    if preselect:
-        try:
-            preselect = validate_ticker(preselect)
-        except InvalidTickerError:
-            preselect = ""
-    return render_template("dashboard.html", stocks=stocks,
-                           preselect=preselect, horizons=config.FORECAST_HORIZONS)
+    """Main 3-tab dashboard."""
+    default_sym = instruments.default_symbols()[0]
+    raw_ticker = (request.args.get("ticker") or default_sym).strip().upper()
+    ticker = raw_ticker if instruments.resolve(raw_ticker) else default_sym
+    return render_template(
+        "dashboard.html",
+        stocks=_featured_stocks(),
+        selected_ticker=ticker,
+        selected_name=instruments.name_of(ticker),
+        horizons=config.FORECAST_HORIZONS,
+        authenticated=bool(_get_token()),
+    )
 
+
+# ---------------------------------------------------------------------------
+# OAuth routes (CSRF-protected)
+# ---------------------------------------------------------------------------
+
+@app.route("/auth/login")
+def auth_login():
+    """Redirect browser to Upstox OAuth 2.0 authorization page."""
+    if not config.UPSTOX_API_KEY:
+        return render_template(
+            "index.html",
+            stocks=_featured_stocks(),
+            authenticated=bool(_get_token()),
+            error=(
+                "UPSTOX_API_KEY is not configured. "
+                "Add it to your .env file and restart the app."
+            ),
+        ), 400
+    state = secrets.token_urlsafe(32)
+    session["oauth_state"] = state
+    url = get_authorization_url(state=state)
+    logger.info("Redirecting to Upstox OAuth login page.")
+    return redirect(url)
+
+
+@app.route("/auth/callback")
+def auth_callback():
+    """OAuth 2.0 callback: verify CSRF state and exchange auth code for token."""
+    code = request.args.get("code")
+    error = request.args.get("error")
+    returned_state = request.args.get("state", "")
+    expected_state = session.pop("oauth_state", "")
+
+    if error:
+        logger.warning("OAuth callback received error: %s", error)
+        return redirect(url_for("dashboard") + "?auth_error=1")
+
+    if not expected_state or not hmac.compare_digest(returned_state, expected_state):
+        logger.warning("OAuth callback rejected: missing or mismatched state parameter.")
+        return redirect(url_for("dashboard") + "?auth_error=csrf")
+
+    if not code:
+        return redirect(url_for("dashboard") + "?auth_error=2")
+
+    try:
+        token = exchange_code_for_token(code)
+        session["access_token"] = token
+        logger.info("User authenticated via OAuth — token stored in session.")
+        return redirect(url_for("dashboard") + "?auth_success=1")
+    except UpstoxAuthError as exc:
+        logger.error("OAuth token exchange failed: %s", exc)
+        return redirect(url_for("dashboard") + "?auth_error=3")
+
+
+@app.route("/auth/logout")
+def auth_logout():
+    """Clear the stored access token from the session."""
+    session.pop("access_token", None)
+    session.pop("oauth_state", None)
+    logger.info("User logged out — session token cleared.")
+    return redirect(url_for("index"))
+
+
+@app.route("/auth/status")
+def auth_status():
+    """JSON: whether a token is configured."""
+    has_session_token = bool(session.get("access_token"))
+    has_env_token = bool(config.UPSTOX_ACCESS_TOKEN)
+    return jsonify({
+        "authenticated": has_session_token or has_env_token,
+        "has_session_token": has_session_token,
+        "has_env_token": has_env_token,
+        "api_key_set": bool(config.UPSTOX_API_KEY),
+        "redirect_uri": config.UPSTOX_REDIRECT_URI,
+    })
+
+
+# ---------------------------------------------------------------------------
+# API — stocks & status
+# ---------------------------------------------------------------------------
 
 @app.route("/api/stocks")
 def api_stocks():
-    """JSON list of supported stocks for the dropdown."""
-    return jsonify({
-        "stocks": [{"symbol": s, "name": n} for s, n in config.STOCKS.items()],
+    """Return featured stocks and forecast horizon options."""
+    return _ok({
+        "stocks": _featured_stocks(),
         "horizons": config.FORECAST_HORIZONS,
     })
 
 
-@app.route("/api/analyze")
-def api_analyze():
-    """Run the full pipeline for ?ticker=...&days=... and return JSON.
-
-    Error contract (the JS frontend branches on these):
-        400 - bad ticker / bad or out-of-range horizon  -> {"error": ...}
-        502 - Yahoo Finance or pipeline failure         -> {"error": ...}
-        200 - success                                   -> full payload
-    """
-    ticker_raw = request.args.get("ticker", "")
-    days_raw = request.args.get("days", "30")
-
+@app.route("/api/data-status")
+def api_data_status():
+    """Return data, model, evaluation, and last-close availability for a ticker."""
+    ticker = request.args.get("ticker", "RELIANCE")
     try:
-        ticker = validate_ticker(ticker_raw)
+        ticker = validate_ticker(ticker)
     except InvalidTickerError as exc:
-        return jsonify({"error": str(exc)}), 400
+        return _error(str(exc))
+
+    raw_path = config.DATA_RAW_DIR / f"{ticker}.csv"
+    proc_path = config.DATA_PROCESSED_DIR / f"{ticker}.csv"
+    history_path = config.RESULTS_DIR / f"{ticker}_training_history.json"
+
+    has_raw_data = raw_path.exists()
+    has_proc_data = proc_path.exists()
+    has_model = model_exists(ticker)
+    has_history = history_path.exists() and history_path.stat().st_size > 0
+    has_eval = _load_eval_payload(ticker) is not None
+
+    rows = 0
+    last_date = None
+    last_close = None
+
+    if has_proc_data:
+        try:
+            df = pd.read_csv(proc_path, parse_dates=["Date"])
+            rows = len(df)
+            if rows:
+                last_date = df["Date"].iloc[-1].strftime("%Y-%m-%d")
+                last_close = round(float(df["Close"].iloc[-1]), 2)
+        except Exception:
+            pass
+
+    return jsonify({
+        "success": True,
+        "ticker": ticker,
+        "company": instruments.name_of(ticker),
+        "has_raw_data": has_raw_data,
+        "has_proc_data": has_proc_data,
+        "has_model": has_model,
+        "has_history": has_history,
+        "has_eval": has_eval,
+        "rows": rows,
+        "last_date": last_date,
+        "last_close": last_close,
+    })
+
+
+# ---------------------------------------------------------------------------
+# API — data collection
+# ---------------------------------------------------------------------------
+
+@app.route("/api/collect", methods=["POST"])
+def api_collect():
+    """Fetch historical OHLCV data from Upstox API, save raw CSV, and preprocess."""
+    body, err = _json_body()
+    if err:
+        return err
+
+    ticker = body.get("ticker", "RELIANCE")
+    from_date = body.get("from_date", config.DEFAULT_FROM_DATE)
+    to_date = body.get("to_date", None)
+    token = _get_token()
 
     try:
-        days = int(days_raw)
-    except (TypeError, ValueError):
-        return jsonify({"error": f"days must be an integer, got {days_raw!r}"}), 400
-    if not 1 <= days <= MAX_HORIZON:
-        return jsonify({"error": f"days must be between 1 and {MAX_HORIZON}"}), 400
+        ticker = validate_ticker(ticker)
+    except InvalidTickerError as exc:
+        return _error(str(exc))
 
     try:
-        payload = analyze_stock(ticker, days)
+        df = fetch_stock_data(ticker, from_date, to_date, access_token=token)
+        path = save_raw(df, ticker)
+        preprocess_stock(ticker)
+        return _ok({
+            "ticker": ticker,
+            "company": instruments.name_of(ticker),
+            "rows": len(df),
+            "path": str(path),
+            "last_close": round(float(df["Close"].iloc[-1]), 2),
+            "date_range": {
+                "from": str(df["Date"].iloc[0].date()),
+                "to": str(df["Date"].iloc[-1].date()),
+            },
+        })
     except DataCollectionError as exc:
-        logger.error("Data failure for %s: %s", ticker, exc)
-        return jsonify({"error": str(exc)}), 502
-    except FileNotFoundError as exc:
-        logger.error("Missing data for %s: %s", ticker, exc)
-        return jsonify({"error": str(exc)}), 502
+        logger.error("Data collection failed for %s: %s", ticker, exc)
+        return _error(str(exc), 502)
     except Exception as exc:
-        logger.exception("Analysis failed for %s", ticker)
-        return jsonify({"error": f"Analysis failed: {exc}"}), 500
+        logger.exception("Unexpected error collecting %s", ticker)
+        return _error(f"Unexpected error: {exc}", 500)
 
-    return jsonify(payload)
 
+# ---------------------------------------------------------------------------
+# API — LSTM training
+# ---------------------------------------------------------------------------
+
+@app.route("/api/train", methods=["POST"])
+def api_train():
+    """Train the Keras LSTM model for a ticker and refresh its evaluation file."""
+    body, err = _json_body()
+    if err:
+        return err
+
+    ticker = body.get("ticker", "RELIANCE")
+    try:
+        ticker = validate_ticker(ticker)
+    except InvalidTickerError as exc:
+        return _error(str(exc))
+
+    proc_path = config.DATA_PROCESSED_DIR / f"{ticker}.csv"
+    if not proc_path.exists():
+        return _error(
+            f"No processed data found for '{ticker}'. Run Collect Data first.",
+            409,
+        )
+
+    try:
+        result = run_full_training(ticker)
+        # Keep evaluation JSON in sync with the newly trained model
+        try:
+            evaluate_stock(ticker, auto_train=False)
+        except Exception as eval_exc:
+            logger.warning("Post-train evaluation skipped for %s: %s", ticker, eval_exc)
+        return _ok(result)
+    except LSTMModelError as exc:
+        logger.error("LSTM training failed for %s: %s", ticker, exc)
+        return _error(str(exc), 500)
+    except Exception as exc:
+        logger.exception("Unexpected error training %s", ticker)
+        return _error(f"Training failed: {exc}", 500)
+
+
+# ---------------------------------------------------------------------------
+# API — LSTM forecast
+# ---------------------------------------------------------------------------
+
+@app.route("/api/forecast")
+def api_forecast():
+    """Generate a recursive LSTM future price forecast using the persisted scaler."""
+    ticker = request.args.get("ticker", "RELIANCE")
+    raw_days = request.args.get("days", "30")
+    try:
+        days = int(raw_days)
+    except (TypeError, ValueError):
+        return _error(f"Invalid 'days' value: {raw_days!r}. Expected an integer.", 400)
+    if days < 1:
+        return _error(f"'days' must be >= 1, got {days}.", 400)
+
+    try:
+        ticker = validate_ticker(ticker)
+    except InvalidTickerError as exc:
+        return _error(str(exc))
+
+    if days not in config.FORECAST_HORIZONS:
+        days = min(config.FORECAST_HORIZONS, key=lambda d: abs(d - days))
+
+    try:
+        df_proc = load_processed(ticker)
+    except FileNotFoundError:
+        return _error(f"No data found for '{ticker}'. Click Collect Data first.", 409)
+
+    if len(df_proc) < config.LSTM_LOOKBACK:
+        return _error(
+            f"{ticker} has only {len(df_proc)} rows; need at least {config.LSTM_LOOKBACK}.",
+            409,
+        )
+
+    if not model_exists(ticker):
+        return _error(
+            f"No trained LSTM model found for '{ticker}'. Click Train LSTM first.",
+            409,
+        )
+
+    try:
+        model = load_model(ticker)
+        scaler = load_scaler(ticker)
+    except FileNotFoundError as exc:
+        return _error(str(exc), 409)
+    except LSTMModelError as exc:
+        return _error(str(exc), 500)
+
+    # IMPORTANT: always scale the input seed with the exact persisted scaler
+    last_window = scaler.transform(
+        df_proc["Close"].values[-config.LSTM_LOOKBACK:].reshape(-1, 1)
+    )
+    last_date = pd.Timestamp(df_proc["Date"].iloc[-1])
+    last_close = float(df_proc["Close"].iloc[-1])
+
+    try:
+        forecast = generate_future_forecast(
+            model, scaler, last_window, days, last_date
+        )
+    except Exception as exc:
+        return _error(f"Forecast generation failed: {exc}", 500)
+
+    final_pred = forecast["predictions"][-1]
+    change_pct = round((final_pred - last_close) / last_close * 100, 2)
+    direction = "up" if change_pct >= 0 else "down"
+
+    # Provide trailing 120 sessions so the chart shows real context before the forecast
+    tail = df_proc.tail(120)
+    history = [
+        {"date": d.strftime("%Y-%m-%d"), "close": round(float(c), 2)}
+        for d, c in zip(pd.to_datetime(tail["Date"]), tail["Close"])
+    ]
+
+    return jsonify({
+        "success": True,
+        "ticker": ticker,
+        "company": instruments.name_of(ticker),
+        "days": days,
+        "last_known_date": last_date.strftime("%Y-%m-%d"),
+        "last_known_close": round(last_close, 2),
+        "history": history,
+        "forecast": [
+            {"date": d, "predicted_close": p}
+            for d, p in zip(forecast["dates"], forecast["predictions"])
+        ],
+        "change_pct": change_pct,
+        "direction": direction,
+        "disclaimer": (
+            "LSTM forecasts are based on historical patterns only. "
+            "They do not account for news, earnings, or macroeconomic events. "
+            "Not financial advice."
+        ),
+    })
+
+
+# ---------------------------------------------------------------------------
+# API — EDA & evaluation charts
+# ---------------------------------------------------------------------------
+
+@app.route("/api/eda")
+def api_eda():
+    """
+    Return Plotly JSON for any dashboard chart tab.
+
+    Supported chart values:
+        close | ohlcv | ma (alias: moving_avg) | returns | eval | loss
+    """
+    ticker = request.args.get("ticker", "RELIANCE")
+    chart = (request.args.get("chart") or "close").strip().lower()
+
+    try:
+        ticker = validate_ticker(ticker)
+    except InvalidTickerError as exc:
+        return _error(str(exc))
+
+    valid_charts = {"close", "ohlcv", "ma", "moving_avg", "returns", "eval", "loss"}
+    if chart not in valid_charts:
+        return _error(
+            f"Unknown chart '{chart}'. Expected one of: {sorted(valid_charts)}.",
+            400,
+        )
+
+    if chart == "eval":
+        ev = _load_eval_payload(ticker)
+        if ev is None:
+            return _error(
+                f"No evaluation results for '{ticker}' yet. Click Train LSTM first.",
+                409,
+            )
+        fig = actual_vs_predicted_figure(
+            ev["test_dates"],
+            ev["actual_prices"],
+            ev["lstm_predictions"],
+            ev["baseline_predictions"],
+            ticker,
+        )
+        return _ok({"chart": json.loads(fig.to_json())})
+
+    if chart == "loss":
+        history_path = config.RESULTS_DIR / f"{ticker}_training_history.json"
+        if not history_path.exists() or history_path.stat().st_size == 0:
+            return _error(
+                f"No training history for '{ticker}' yet. Click Train LSTM first.",
+                409,
+            )
+        try:
+            hist_doc = load_json(history_path)
+            fig = training_loss_figure(hist_doc["history"], ticker)
+            return _ok({"chart": json.loads(fig.to_json())})
+        except Exception as exc:
+            return _error(f"Could not render training loss chart: {exc}", 500)
+
+    try:
+        df = load_processed(ticker)
+    except FileNotFoundError:
+        return _error(f"No data for '{ticker}'. Click Collect Data first.", 409)
+
+    chart_map = {
+        "close": lambda: closing_price_figure(df, ticker),
+        "ohlcv": lambda: ohlcv_figure(df, ticker),
+        "ma": lambda: moving_averages_figure(df, ticker),
+        "moving_avg": lambda: moving_averages_figure(df, ticker),
+        "returns": lambda: daily_returns_figure(df, ticker),
+    }
+
+    try:
+        fig = chart_map[chart]()
+        return _ok({"chart": json.loads(fig.to_json())})
+    except Exception as exc:
+        return _error(f"Chart generation failed: {exc}", 500)
+
+
+# ---------------------------------------------------------------------------
+# API — evaluation metrics
+# ---------------------------------------------------------------------------
+
+@app.route("/api/evaluate")
+def api_evaluate():
+    """Return evaluation metrics (LSTM vs naive baseline). Never auto-trains on GET."""
+    ticker = request.args.get("ticker", "RELIANCE")
+    try:
+        ticker = validate_ticker(ticker)
+    except InvalidTickerError as exc:
+        return _error(str(exc))
+
+    cached = _load_eval_payload(ticker)
+    if cached is not None:
+        return _ok(cached)
+
+    try:
+        result = evaluate_stock(ticker, auto_train=False)
+        return _ok(result)
+    except FileNotFoundError as exc:
+        return _error(str(exc), 409)
+    except LSTMModelError as exc:
+        return _error(str(exc), 500)
+    except Exception as exc:
+        return _error(f"Evaluation failed: {exc}", 500)
+
+
+# ---------------------------------------------------------------------------
+# API — search, opinion, and stored history
+# ---------------------------------------------------------------------------
+
+@app.route("/api/search")
+def api_search():
+    """Substring search over the 2,248-stock NSE universe."""
+    query = request.args.get("q", "")
+    try:
+        limit = int(request.args.get("limit", 20))
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 50))
+    return _ok({"results": instruments.search(query, limit=limit)})
+
+
+@app.route("/api/opinion")
+def api_opinion():
+    """Analyze a stock and return a BUY/SELL/HOLD verdict, persisted to SQLite."""
+    symbol = request.args.get("symbol") or request.args.get("ticker", "")
+    try:
+        row = instruments.resolve(validate_ticker(symbol))
+    except InvalidTickerError as exc:
+        return _error(str(exc), 400)
+
+    want_forecast = request.args.get("forecast", "0").lower() in ("1", "true")
+    save_flag = request.args.get("save", "1").lower() not in ("0", "false")
+
+    try:
+        df_proc = load_processed(row["s"])
+    except FileNotFoundError:
+        return _error(f"No data for {row['s']}. Run Collect first.", 409)
+    except Exception as exc:
+        return _error(f"Could not load data for {row['s']}: {exc}", 500)
+
+    if len(df_proc) < config.LSTM_LOOKBACK:
+        return _error(
+            f"{row['s']} has only {len(df_proc)} rows; at least "
+            f"{config.LSTM_LOOKBACK} are needed to analyze it.",
+            409,
+        )
+
+    forecast = None
+    model_trained = False
+    forecast_horizon = config.FORECAST_HORIZONS[0]
+    if want_forecast and model_exists(row["s"]):
+        try:
+            model = load_model(row["s"])
+            scaler = load_scaler(row["s"])
+            last_window = scaler.transform(
+                df_proc["Close"].values[-config.LSTM_LOOKBACK:].reshape(-1, 1)
+            )
+            forecast = generate_future_forecast(
+                model,
+                scaler,
+                last_window,
+                forecast_horizon,
+                pd.Timestamp(df_proc["Date"].iloc[-1]),
+            )
+            model_trained = True
+        except Exception as exc:
+            logger.warning("Forecast unavailable for %s: %s", row["s"], exc)
+
+    try:
+        op = opinion.generate_opinion(df_proc, forecast=forecast)
+    except ValueError as exc:
+        return _error(str(exc), 409)
+
+    op_dict = opinion.opinion_to_dict(op)
+    stored_id = None
+    if save_flag:
+        stored_id = store.save_analysis({
+            "symbol": row["s"],
+            "instrument_key": row["k"],
+            "name": row["n"],
+            "verdict": op_dict["verdict"],
+            "confidence": op_dict["confidence"],
+            "score": op_dict["score"],
+            "summary": op_dict["summary"],
+            "rationale": op_dict["rationale"],
+            "indicators": op_dict["indicators"],
+            "signals": op_dict["signals"],
+            "metrics": None,
+            "forecast": forecast,
+        })
+
+    return _ok({
+        "symbol": row["s"],
+        "name": row["n"],
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "opinion": op_dict,
+        "stored_id": stored_id,
+        "model_trained": model_trained,
+        "forecast_horizon": forecast_horizon if model_trained else None,
+    })
+
+
+@app.route("/api/history")
+def api_history():
+    """Stored analyses, newest first."""
+    try:
+        limit = int(request.args.get("limit", 50))
+    except (TypeError, ValueError):
+        limit = 50
+    return _ok({
+        "analyses": store.list_analyses(max(1, min(limit, 200))),
+        "count": store.count_analyses(),
+    })
+
+
+@app.route("/api/analysis/<int:analysis_id>")
+def api_analysis(analysis_id: int):
+    """One stored analysis by id."""
+    row = store.get_analysis(analysis_id)
+    if row is None:
+        return _error(f"No analysis with id {analysis_id}.", 404)
+    return _ok({"analysis": row})
+
+
+@app.route("/api/analysis/<int:analysis_id>", methods=["DELETE"])
+def api_delete_analysis(analysis_id: int):
+    """Delete one stored analysis by id."""
+    deleted = store.delete_analysis(analysis_id)
+    if not deleted:
+        return _error(f"No analysis with id {analysis_id}.", 404)
+    return _ok({"deleted_id": analysis_id})
+
+
+# ---------------------------------------------------------------------------
+# Error handlers
+# ---------------------------------------------------------------------------
 
 @app.errorhandler(404)
-def page_not_found(_err):
-    """Friendly dark-themed 404 for browser pages; JSON for API paths."""
+def not_found(exc):
     if request.path.startswith("/api/"):
-        return jsonify({"error": "Unknown API endpoint"}), 404
-    return render_template("error.html", code=404,
-                           message="Page not found."), 404
+        return jsonify({"success": False, "error": "Route not found"}), 404
+    return render_template(
+        "error.html",
+        code=404,
+        message="The page you are looking for does not exist.",
+        authenticated=bool(_get_token()),
+    ), 404
 
 
 @app.errorhandler(500)
-def internal_error(_err):
+def server_error(exc):
     if request.path.startswith("/api/"):
-        return jsonify({"error": "Internal server error"}), 500
-    return render_template("error.html", code=500,
-                           message="Something broke on the server."), 500
+        return jsonify({"success": False, "error": "Internal server error"}), 500
+    return render_template(
+        "error.html",
+        code=500,
+        message="Something went wrong on the server. Please try again.",
+        authenticated=bool(_get_token()),
+    ), 500
 
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    app.run(host=config.FLASK_HOST, port=config.FLASK_PORT,
-            debug=config.FLASK_DEBUG)
+    logger.info(
+        "Starting Time Series Data on http://%s:%s",
+        config.FLASK_HOST, config.FLASK_PORT,
+    )
+    app.run(
+        host=config.FLASK_HOST,
+        port=config.FLASK_PORT,
+        debug=config.FLASK_DEBUG,
+    )

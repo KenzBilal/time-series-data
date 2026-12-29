@@ -1,142 +1,178 @@
-"""Tests for src.preprocessing - cleaning + Prophet dataset preparation.
-
-All tests are offline, built on small hand-made DataFrames that imitate the
-raw CSV schema produced by data_collection.
-
-Run: pytest tests/test_preprocessing.py -q
 """
+Tests for src.preprocessing — LSTM data preparation pipeline.
+
+Uses synthetic price data so no Upstox connection is required.
+"""
+import numpy as np
 import pandas as pd
 import pytest
 
 import config
-from src import preprocessing as pp
+from src.preprocessing import (
+    clean_ohlcv,
+    validate_dataset,
+    chronological_split,
+    create_sequences,
+    prepare_lstm_data,
+    PreprocessingError,
+)
 
 
-def make_raw(rows=None):
-    """A tiny but valid raw OHLCV frame (the schema data_collection saves)."""
-    if rows is None:
-        rows = [
-            ("2026-01-05", 100, 105, 99, 104, 104, 1_000_000),
-            ("2026-01-06", 104, 106, 102, 105, 105, 1_100_000),
-            ("2026-01-07", 105, 108, 104, 107, 107, 1_200_000),
-        ]
-    df = pd.DataFrame(
-        rows, columns=["Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"]
-    )
-    df["Date"] = pd.to_datetime(df["Date"])
-    return df
+def make_df(n: int = 200, seed: int = 42) -> pd.DataFrame:
+    """Build a synthetic OHLCV DataFrame with `n` trading days."""
+    rng = np.random.default_rng(seed)
+    dates  = pd.date_range("2023-01-01", periods=n, freq="B")
+    closes = 1000 + np.cumsum(rng.normal(0, 5, n))
+    opens  = closes + rng.normal(0, 2, n)
+    highs  = np.maximum(opens, closes) + rng.uniform(0, 5, n)
+    lows   = np.minimum(opens, closes) - rng.uniform(0, 5, n)
+    vols   = rng.integers(100_000, 1_000_000, n).astype(float)
+    return pd.DataFrame({
+        "Date":   dates,
+        "Open":   opens,
+        "High":   highs,
+        "Low":    lows,
+        "Close":  closes,
+        "Volume": vols,
+    })
 
 
-class TestCleanOhlcv:
-    def test_removes_duplicate_rows(self):
-        raw = pd.concat([make_raw(), make_raw().iloc[[1]]], ignore_index=True)
-        clean, report = pp.clean_ohlcv(raw)
-        assert len(clean) == 3
-        assert report["duplicates_removed"] == 1
+class TestCleanOHLCV:
+    def test_removes_duplicate_dates(self):
+        df = make_df(50)
+        # Inject a duplicate date
+        dup = df.iloc[[0]].copy()
+        df = pd.concat([df, dup], ignore_index=True)
+        assert len(df) == 51
+        cleaned, report = clean_ohlcv(df)
+        assert report["dropped_dups"] == 1
+        assert len(cleaned) == 50
 
-    def test_drops_rows_with_missing_close(self):
-        raw = make_raw()
-        raw.loc[1, "Close"] = None
-        clean, report = pp.clean_ohlcv(raw)
-        assert clean["Close"].notna().all()
-        assert len(clean) == 2
-        assert report["missing_close_dropped"] == 1
+    def test_removes_zero_close(self):
+        df = make_df(50)
+        df.loc[5, "Close"] = 0.0
+        cleaned, report = clean_ohlcv(df)
+        assert report["dropped_invalid"] >= 1
+        assert (cleaned["Close"] > 0).all()
+
+    def test_removes_negative_close(self):
+        df = make_df(50)
+        df.loc[10, "Close"] = -100.0
+        cleaned, _ = clean_ohlcv(df)
+        assert (cleaned["Close"] > 0).all()
+
+    def test_removes_nan_close(self):
+        df = make_df(50)
+        df.loc[3, "Close"] = float("nan")
+        cleaned, _ = clean_ohlcv(df)
+        assert cleaned["Close"].isna().sum() == 0
 
     def test_sorts_chronologically(self):
-        raw = make_raw().iloc[::-1].reset_index(drop=True)  # newest first
-        clean, _ = pp.clean_ohlcv(raw)
-        assert clean["Date"].is_monotonic_increasing
+        df = make_df(50)
+        shuffled = df.sample(frac=1, random_state=99).reset_index(drop=True)
+        cleaned, _ = clean_ohlcv(shuffled)
+        dates = cleaned["Date"].reset_index(drop=True)
+        assert (dates == dates.sort_values().reset_index(drop=True)).all()
 
-    def test_removes_non_positive_close(self):
-        raw = make_raw()
-        raw.loc[2, "Close"] = -5      # nonsense price
-        raw.loc[0, "Close"] = 0       # zero price
-        clean, report = pp.clean_ohlcv(raw)
-        assert (clean["Close"] > 0).all()
-        assert report["invalid_price_dropped"] == 2
-
-    def test_converts_date_strings_to_datetime(self):
-        raw = make_raw().assign(Date=lambda d: d["Date"].astype(str))
-        clean, _ = pp.clean_ohlcv(raw)
-        assert pd.api.types.is_datetime64_any_dtype(clean["Date"])
-
-    def test_report_includes_original_and_clean_counts(self):
-        clean, report = pp.clean_ohlcv(make_raw())
-        assert report["rows_in"] == 3
-        assert report["rows_out"] == 3
+    def test_report_counts_match(self):
+        df = make_df(100)
+        _, report = clean_ohlcv(df)
+        assert report["input_rows"] == 100
+        assert report["output_rows"] <= 100
+        assert "dropped_dups" in report
+        assert "dropped_invalid" in report
 
 
 class TestValidateDataset:
-    def test_rejects_too_short_series(self):
-        with pytest.raises(pp.PreprocessingError, match="too short"):
-            pp.validate_dataset(make_raw(), min_records=10)
+    def test_passes_with_sufficient_rows(self):
+        df = make_df(200)
+        # Should not raise
+        validate_dataset(df, min_records=61)
 
-    def test_accepts_sufficient_series(self):
-        df = make_raw(
-            [(f"2026-02-{i + 1:02d}", 100, 101, 99, 100, 100, 1000) for i in range(20)]
-        )
-        pp.validate_dataset(df, min_records=10)  # must not raise
-
-
-class TestToProphet:
-    def test_columns_are_exactly_ds_and_y(self):
-        out = pp.to_prophet(make_raw())
-        assert list(out.columns) == ["ds", "y"]
-
-    def test_y_equals_close_price(self):
-        raw = make_raw()
-        out = pp.to_prophet(raw)
-        assert out["y"].tolist() == raw["Close"].tolist()
-
-    def test_ds_is_datetime(self):
-        out = pp.to_prophet(make_raw())
-        assert pd.api.types.is_datetime64_any_dtype(out["ds"])
+    def test_raises_on_too_few_rows(self):
+        df = make_df(30)
+        with pytest.raises(PreprocessingError, match="30 rows"):
+            validate_dataset(df, min_records=61)
 
 
-class TestSaveLoadProcessed:
-    def test_processed_and_prophet_roundtrip(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config, "DATA_PROCESSED_DIR", tmp_path)
-        raw = make_raw()
-        clean, _ = pp.clean_ohlcv(raw)
-        p_path = pp.save_processed(clean, "RELIANCE.NS")
-        f_path = pp.save_prophet(pp.to_prophet(clean), "RELIANCE.NS")
-        assert p_path.exists() and f_path.exists()
-        reloaded = pp.load_prophet("RELIANCE.NS")
-        assert list(reloaded.columns) == ["ds", "y"]
-        assert len(reloaded) == len(clean)
+class TestChronologicalSplit:
+    def test_split_sizes_correct(self):
+        df = make_df(200)
+        train, test = chronological_split(df, train_ratio=0.8)
+        assert len(train) == 160
+        assert len(test)  == 40
 
-    def test_load_prophet_missing_raises(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config, "DATA_PROCESSED_DIR", tmp_path)
-        with pytest.raises(FileNotFoundError):
-            pp.load_prophet("TCS.NS")
+    def test_train_comes_before_test(self):
+        df = make_df(200)
+        train, test = chronological_split(df)
+        assert train["Date"].max() < test["Date"].min()
+
+    def test_no_overlap_between_splits(self):
+        df = make_df(200)
+        train, test = chronological_split(df)
+        overlap = set(train.index) & set(range(len(train), len(train)+len(test)))
+        assert len(overlap) == 0
+
+    def test_combined_length_equals_original(self):
+        df = make_df(200)
+        train, test = chronological_split(df)
+        assert len(train) + len(test) == len(df)
 
 
-class TestPreprocessStock:
-    def test_end_to_end_uses_raw_csv(self, monkeypatch, tmp_path):
-        """preprocess_stock() must read the raw CSV, clean it, write both
-        processed CSVs, and return a report - full Objective 2 pipeline."""
-        monkeypatch.setattr(config, "DATA_RAW_DIR", tmp_path / "raw")
-        monkeypatch.setattr(config, "DATA_PROCESSED_DIR", tmp_path / "proc")
-        (tmp_path / "raw").mkdir()
-        dates = pd.date_range("2026-01-01", periods=40, freq="B")
-        raw = pd.DataFrame({
-            "Date": dates,
-            "Open": range(100, 140),
-            "High": range(101, 141),
-            "Low": range(99, 139),
-            "Close": range(100, 140),
-            "Adj Close": range(100, 140),
-            "Volume": [1000] * 40,
-        })
-        raw.loc[5, "Close"] = None  # inject a defect to prove cleaning happens
-        raw.to_csv(tmp_path / "raw" / "INFY.NS.csv", index=False)
+class TestCreateSequences:
+    def test_output_shapes(self):
+        data = np.arange(100, dtype=np.float32)
+        X, y = create_sequences(data, lookback=10)
+        assert X.shape == (90, 10, 1)
+        assert y.shape == (90,)
 
-        result = pp.preprocess_stock("INFY.NS")
-        assert result["rows_out"] == 39
-        assert (tmp_path / "proc" / "INFY.NS.csv").exists()
-        assert (tmp_path / "proc" / "INFY.NS_prophet.csv").exists()
+    def test_sequence_content_correct(self):
+        """X[i] should contain elements [i:i+lookback] and y[i] = data[i+lookback]."""
+        data = np.arange(50, dtype=np.float32)
+        lb   = 5
+        X, y = create_sequences(data, lookback=lb)
+        assert X[0, :, 0].tolist() == [0, 1, 2, 3, 4]
+        assert y[0] == 5.0
+        assert X[1, :, 0].tolist() == [1, 2, 3, 4, 5]
+        assert y[1] == 6.0
 
-    def test_missing_raw_raises_clear_error(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config, "DATA_RAW_DIR", tmp_path)
-        with pytest.raises(FileNotFoundError, match="No raw data"):
-            pp.preprocess_stock("INFY.NS")
+    def test_raises_on_too_short_data(self):
+        data = np.arange(5, dtype=np.float32)
+        with pytest.raises(PreprocessingError):
+            create_sequences(data, lookback=10)
+
+    def test_x_is_3d(self):
+        data = np.arange(80, dtype=np.float32)
+        X, _ = create_sequences(data, lookback=20)
+        assert X.ndim == 3
+
+
+class TestPrepareLstmData:
+    def test_returns_required_keys(self):
+        df    = make_df(300)
+        data  = prepare_lstm_data(df, lookback=60, train_ratio=0.8)
+        required = {"X_train","y_train","X_test","y_test",
+                    "scaler","train_df","test_df","n_train","n_test"}
+        assert required.issubset(set(data.keys()))
+
+    def test_x_shapes_are_3d(self):
+        df   = make_df(300)
+        data = prepare_lstm_data(df, lookback=60, train_ratio=0.8)
+        assert data["X_train"].ndim == 3
+        assert data["X_train"].shape[2] == 1
+
+    def test_scaler_range_within_zero_one(self):
+        df   = make_df(300)
+        data = prepare_lstm_data(df, lookback=60, train_ratio=0.8)
+        # Training data — all scaled values should be in [0,1]
+        from sklearn.preprocessing import MinMaxScaler
+        scaler = data["scaler"]
+        train_close = data["train_df"]["Close"].values.reshape(-1,1)
+        scaled = scaler.transform(train_close).flatten()
+        assert scaled.min() >= 0.0
+        assert scaled.max() <= 1.0 + 1e-6
+
+    def test_raises_on_insufficient_data(self):
+        df = make_df(30)
+        with pytest.raises(PreprocessingError):
+            prepare_lstm_data(df, lookback=60)

@@ -1,119 +1,112 @@
-"""Tests src.evaluation - metrics, naive baseline, chronological split (Objective 5).
-
-Offline: metric tests use hand-computable values; the end-to-end test trains
-Prophet on a small synthetic series.
-
-Run: pytest tests/test_evaluation.py -q
 """
-import pandas as pd
+Tests for src.evaluation — MAE, RMSE, MAPE metrics and naive baseline.
+"""
+import numpy as np
 import pytest
 
-import config
-from src import evaluation as ev
+from src.evaluation import mae, rmse, mape, evaluate_predictions, naive_baseline_predictions
 
 
-def make_history(rows=100):
-    """100 contiguous business days -> clean 80/20 chronological split."""
-    dates = pd.date_range("2025-01-01", periods=rows, freq="B")
-    y = [100 + i + (5 if i % 7 in (0, 1) else 0) for i in range(rows)]
-    return pd.DataFrame({
-        "ds": dates, "y": y,
-        "Close": y, "Date": dates,          # ds/y + OHLCV-ish aliases
-        "Open": y, "High": y, "Low": y, "Adj Close": y, "Volume": 1000,
-    })
+class TestMAE:
+    def test_perfect_prediction(self):
+        actual = np.array([100.0, 200.0, 300.0])
+        pred   = np.array([100.0, 200.0, 300.0])
+        assert mae(actual, pred) == 0.0
+
+    def test_known_value(self):
+        actual = np.array([100.0, 200.0])
+        pred   = np.array([110.0, 190.0])
+        # MAE = mean(|100-110|, |200-190|) = mean(10, 10) = 10
+        assert mae(actual, pred) == 10.0
+
+    def test_always_non_negative(self):
+        actual = np.array([50.0, 75.0, 100.0])
+        pred   = np.array([60.0, 65.0, 90.0])
+        assert mae(actual, pred) >= 0.0
+
+    def test_symmetric(self):
+        a = np.array([1.0, 2.0, 3.0])
+        b = np.array([4.0, 5.0, 6.0])
+        assert mae(a, b) == mae(b, a)
 
 
-class TestMetrics:
-    def test_mae_known_values(self):
-        # errors: 0, 0, 1 -> MAE = 1/3
-        assert ev.mae([1, 2, 3], [1, 2, 4]) == pytest.approx(1 / 3)
+class TestRMSE:
+    def test_perfect_prediction(self):
+        actual = np.array([100.0, 200.0, 300.0])
+        pred   = actual.copy()
+        assert rmse(actual, pred) == 0.0
 
-    def test_rmse_known_values(self):
-        # sqrt((0+0+1)/3)
-        assert ev.rmse([1, 2, 3], [1, 2, 4]) == pytest.approx((1 / 3) ** 0.5)
+    def test_known_value(self):
+        actual = np.array([0.0, 0.0])
+        pred   = np.array([3.0, 4.0])
+        # RMSE = sqrt(mean(9,16)) = sqrt(12.5) ≈ 3.5355
+        expected = float(np.sqrt(12.5))
+        assert abs(rmse(actual, pred) - expected) < 0.001
 
-    def test_mape_known_values(self):
-        # |100-90|/100 = 10%, |200-220|/200 = 10% -> MAPE = 10%
-        assert ev.mape([100, 200], [90, 220]) == pytest.approx(10.0)
-
-    def test_mape_skips_zero_actuals(self):
-        """A zero price cannot form a percentage; it must be excluded, not crash."""
-        val = ev.mape([0, 100], [5, 90])   # only the 100 row counts -> 10%
-        assert val == pytest.approx(10.0)
-
-    def test_perfect_prediction_gives_zero_error(self):
-        assert ev.mae([5, 5, 5], [5, 5, 5]) == 0
-        assert ev.rmse([5, 5, 5], [5, 5, 5]) == 0
-        assert ev.mape([5, 5, 5], [5, 5, 5]) == 0
-
-    def test_evaluate_predictions_returns_all_three(self):
-        out = ev.evaluate_predictions([100, 110], [98, 112])
-        assert set(out) == {"MAE", "RMSE", "MAPE"}
+    def test_rmse_gte_mae(self):
+        rng    = np.random.default_rng(7)
+        actual = rng.uniform(100, 200, 50)
+        pred   = actual + rng.normal(0, 10, 50)
+        assert rmse(actual, pred) >= mae(actual, pred) - 1e-9
 
 
-class TestChronologicalSplit:
-    def test_ratio_and_order(self):
-        df = make_history(100)
-        train, test = ev.chronological_split(df, train_ratio=0.8)
-        assert len(train) == 80 and len(test) == 20
-        assert train["ds"].max() < test["ds"].min()   # no future in training
+class TestMAPE:
+    def test_perfect_prediction(self):
+        actual = np.array([100.0, 200.0, 300.0])
+        pred   = actual.copy()
+        assert mape(actual, pred) == 0.0
 
-    def test_no_overlap(self):
-        df = make_history(50)
-        train, test = ev.chronological_split(df, train_ratio=0.6)
-        assert set(train["ds"]).isdisjoint(set(test["ds"]))
+    def test_known_value(self):
+        actual = np.array([100.0])
+        pred   = np.array([110.0])
+        # MAPE = |100-110|/100 * 100 = 10%
+        assert abs(mape(actual, pred) - 10.0) < 0.001
 
-    def test_invalid_ratio_raises(self):
-        with pytest.raises(ev.EvaluationError):
-            ev.chronological_split(make_history(10), train_ratio=1.5)
+    def test_zero_actual_skipped(self):
+        actual = np.array([0.0, 100.0])
+        pred   = np.array([50.0, 110.0])
+        # Only second element counted: |100-110|/100 * 100 = 10%
+        assert abs(mape(actual, pred) - 10.0) < 0.001
 
-
-class TestNaiveBaseline:
-    def test_repeats_last_training_close(self):
-        train = make_history(80)
-        test = make_history(100).iloc[80:]
-        preds = ev.naive_baseline(train, test)
-        assert len(preds) == 20
-        assert (preds == train["Close"].iloc[-1]).all()
+    def test_all_zeros_returns_zero(self):
+        actual = np.array([0.0, 0.0])
+        pred   = np.array([1.0, 2.0])
+        assert mape(actual, pred) == 0.0
 
 
-class TestEvaluateStock:
-    @pytest.fixture(autouse=True)
-    def _seed_processed(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config, "DATA_PROCESSED_DIR", tmp_path / "proc")
-        monkeypatch.setattr(config, "MODELS_DIR", tmp_path / "models")
-        monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
-        (tmp_path / "proc").mkdir()
-        hist = make_history(100)
-        hist[["ds", "y"]].to_csv(tmp_path / "proc" / "INFY.NS_prophet.csv",
-                                 index=False)
+class TestEvaluatePredictions:
+    def test_returns_three_keys(self):
+        actual = np.array([100.0, 200.0, 300.0])
+        pred   = np.array([105.0, 195.0, 310.0])
+        result = evaluate_predictions(actual, pred)
+        assert set(result.keys()) == {"mae", "rmse", "mape"}
 
-    def test_returns_prophet_and_baseline_metrics(self):
-        result = ev.evaluate_stock(
-            "INFY.NS", settings={"yearly_seasonality": False}
-        )
-        assert set(result["prophet_metrics"]) == {"MAE", "RMSE", "MAPE"}
-        assert set(result["baseline_metrics"]) == {"MAE", "RMSE", "MAPE"}
-        assert result["n_train"] == 80 and result["n_test"] == 20
+    def test_all_values_non_negative(self):
+        rng    = np.random.default_rng(0)
+        actual = rng.uniform(500, 1000, 30)
+        pred   = actual + rng.normal(0, 20, 30)
+        result = evaluate_predictions(actual, pred)
+        assert all(v >= 0 for v in result.values())
 
-    def test_evaluation_is_on_held_out_dates_only(self):
-        """Metrics must be computed on the test window, never the train window."""
-        result = ev.evaluate_stock(
-            "INFY.NS", settings={"yearly_seasonality": False}
-        )
-        dates = pd.to_datetime(result["evaluated_dates"])
-        train_end = make_history(100)["ds"].iloc[79]
-        assert (dates > train_end).all()
 
-    def test_saves_results_json(self):
-        result = ev.evaluate_stock(
-            "INFY.NS", settings={"yearly_seasonality": False}
-        )
-        assert result["results_path"].exists()
+class TestNaiveBaselinePredictions:
+    def test_length_matches_test(self):
+        train_close = np.array([100.0, 110.0, 120.0])
+        test_close  = np.array([130.0, 140.0, 150.0, 160.0])
+        preds = naive_baseline_predictions(train_close, test_close)
+        assert len(preds) == len(test_close)
 
-    def test_missing_processed_data_raises(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(config, "DATA_PROCESSED_DIR", tmp_path / "empty")
-        monkeypatch.setattr(config, "MODELS_DIR", tmp_path / "models")
-        monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
-        with pytest.raises(FileNotFoundError):
-            ev.evaluate_stock("INFY.NS")
+    def test_first_prediction_is_last_train_value(self):
+        train_close = np.array([90.0, 95.0, 100.0])
+        test_close  = np.array([105.0, 110.0])
+        preds = naive_baseline_predictions(train_close, test_close)
+        assert preds[0] == 100.0  # last training value
+
+    def test_subsequent_predictions_are_lagged(self):
+        train_close = np.array([10.0])
+        test_close  = np.array([20.0, 30.0, 40.0])
+        preds = naive_baseline_predictions(train_close, test_close)
+        # [seed=10, 20, 30] — each pred is the previous actual
+        assert preds[0] == 10.0
+        assert preds[1] == 20.0
+        assert preds[2] == 30.0

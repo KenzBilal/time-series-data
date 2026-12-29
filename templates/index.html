@@ -1,73 +1,150 @@
 {% extends "base.html" %}
-{% block title %}Home · NSE Stock Forecaster{% endblock %}
+{% block title %}Time Series Data — NSE Stock Forecasting &amp; Opinion{% endblock %}
 
 {% block content %}
-<section class="hero text-center py-5">
-  <h1 class="display-5 fw-bold mb-3">
-    Stock Market Time Series Forecasting
-    <span class="text-success">with Facebook Prophet</span>
-  </h1>
-  <p class="lead text-secondary mx-auto" style="max-width: 720px;">
-    Five years of genuine NSE daily price history, cleaned, analysed, and
-    modelled with Prophet - then deployed as an interactive Flask dashboard.
-    Pick a stock, pick a horizon, and read the uncertainty bands honestly.
-  </p>
-  <a href="/dashboard" class="btn btn-success btn-lg mt-3 px-4">
-    <i class="bi bi-speedometer2 me-2"></i>Open Dashboard
-  </a>
+{% if error %}
+<div class="container" style="padding-top:20px;">
+    <div class="alert-banner" role="alert">
+        <span>{{ error }}</span>
+    </div>
+</div>
+{% endif %}
+
+<!-- ===== Hero Section ===== -->
+<section class="hero" id="hero">
+    <div class="hero-inner">
+        <div class="hero-tag">2,248 NSE Stocks · Keras LSTM · Upstox API V3</div>
+        <h1 class="hero-headline">
+            <span class="gradient-text">Time Series Data</span><br>Stock Analysis &amp; Forecasting
+        </h1>
+        <p class="hero-sub">
+            Search any NSE-listed stock, pull real daily OHLCV history from Upstox,
+            explore interactive charts, train a stacked Keras LSTM forecast model,
+            and get a plain-English BUY / SELL / HOLD opinion saved to local history.
+        </p>
+        <div class="hero-cta">
+            <a href="{{ url_for('dashboard') }}" class="btn btn-primary btn-lg" id="btn-hero-dashboard">
+                Open Dashboard →
+            </a>
+            {% if authenticated %}
+            <a href="{{ url_for('dashboard') }}#series" class="btn btn-outline btn-lg" id="btn-hero-connect">
+                Explore Time Series
+            </a>
+            {% else %}
+            <a href="/auth/login" class="btn btn-outline btn-lg" id="btn-hero-connect">
+                Connect Upstox
+            </a>
+            {% endif %}
+        </div>
+    </div>
+    <div class="hero-grid" aria-hidden="true"></div>
 </section>
 
-<section class="row g-3 mt-4">
-  {% for s in stocks %}
-  <div class="col-6 col-md-4 col-lg">
-    <a class="stock-card d-block p-3 rounded-3 text-decoration-none h-100"
-       href="/dashboard?ticker={{ s.symbol }}">
-      <div class="fs-5 fw-semibold text-white">{{ s.symbol }}</div>
-      <div class="small text-secondary">{{ s.name }}</div>
-      <div class="small text-success mt-2">Forecast &rarr;</div>
-    </a>
-  </div>
-  {% endfor %}
+<!-- ===== Stock Cards Grid ===== -->
+<section class="section" id="stocks-section">
+    <div class="container">
+        <div class="section-header">
+            <h2 class="section-title">Featured NSE Stocks</h2>
+            <p class="section-sub">Click any card to open its dashboard, or search all 2,248 NSE equities inside</p>
+        </div>
+        <div class="stock-grid" id="stock-grid">
+            {% set stock_colors = ['#00c896', '#3b82f6', '#f59e0b', '#a78bfa', '#fb923c'] %}
+            {% for stock in stocks %}
+            <a href="{{ url_for('dashboard', ticker=stock.ticker) }}"
+               class="stock-card" id="card-{{ stock.ticker | replace('.', '-') }}"
+               aria-label="View analysis for {{ stock.company }}">
+                <div class="stock-card-ticker" style="color: {{ stock_colors[loop.index0 % (stock_colors | length)] }}">
+                    {{ stock.ticker }}
+                </div>
+                <div class="stock-card-company">{{ stock.company }}</div>
+                <div class="stock-card-exchange">NSE · Equity</div>
+                <div class="stock-card-arrow">→</div>
+            </a>
+            {% endfor %}
+        </div>
+    </div>
 </section>
 
-<section class="mt-5">
-  <h2 class="h5 mb-3">How the pipeline works</h2>
-  <div class="row g-3">
-    <div class="col-md-4">
-      <div class="p-3 rounded-3 h-100 border">
-        <h3 class="h6 text-success"><i class="bi bi-cloud-download me-1"></i>1 · Collect</h3>
-        <p class="small text-secondary mb-0">5 years of daily OHLCV data for each NSE stock is
-          downloaded from Yahoo Finance through the <em>unofficial</em> yfinance library.</p>
-      </div>
+<!-- ===== Pipeline Steps ===== -->
+<section class="section bg-alt" id="pipeline-section">
+    <div class="container">
+        <div class="section-header">
+            <h2 class="section-title">How It Works</h2>
+            <p class="section-sub">From raw Upstox candles to interactive forecasts and saved opinions</p>
+        </div>
+        <div class="pipeline" id="pipeline">
+            <div class="pipeline-step" id="step-1">
+                <div class="step-num">01</div>
+                <div class="step-icon">📡</div>
+                <h3 class="step-title">Data Collection</h3>
+                <p class="step-desc">
+                    Authenticated Upstox API V3 calls fetch daily OHLCV candles for any
+                    of 2,248 NSE equities with proper IST dates and chunked history.
+                </p>
+                <div class="step-tag">Upstox V3 · OAuth 2.0</div>
+            </div>
+            <div class="pipeline-step" id="step-2">
+                <div class="step-num">02</div>
+                <div class="step-icon">🔧</div>
+                <h3 class="step-title">Preprocessing</h3>
+                <p class="step-desc">
+                    Duplicate removal, chronological sorting, leakage-free MinMaxScaler
+                    (fit on train split only), and 60-day sliding windows for LSTM.
+                </p>
+                <div class="step-tag">Pandas · Scikit-learn</div>
+            </div>
+            <div class="pipeline-step" id="step-3">
+                <div class="step-num">03</div>
+                <div class="step-icon">📊</div>
+                <h3 class="step-title">Exploratory Analysis</h3>
+                <p class="step-desc">
+                    Interactive Close, Candlestick/Volume, 20/50-day moving averages,
+                    daily returns distribution, and evaluation curve comparisons.
+                </p>
+                <div class="step-tag">Plotly.js</div>
+            </div>
+            <div class="pipeline-step" id="step-4">
+                <div class="step-num">04</div>
+                <div class="step-icon">🧠</div>
+                <h3 class="step-title">LSTM Forecasting</h3>
+                <p class="step-desc">
+                    Two-layer Keras LSTM (64 → 32 units) with Dropout and EarlyStopping.
+                    Recursive multi-step forecasts for 7, 30, or 60 trading sessions.
+                </p>
+                <div class="step-tag">TensorFlow · Keras</div>
+            </div>
+            <div class="pipeline-step" id="step-5">
+                <div class="step-num">05</div>
+                <div class="step-icon">🎯</div>
+                <h3 class="step-title">Opinion &amp; History</h3>
+                <p class="step-desc">
+                    Weighted score over MA20/MA50, RSI-14, MACD, and optional LSTM
+                    projection produces a BUY / SELL / HOLD verdict saved to SQLite.
+                </p>
+                <div class="step-tag">Flask · SQLite</div>
+            </div>
+        </div>
     </div>
-    <div class="col-md-4">
-      <div class="p-3 rounded-3 h-100 border">
-        <h3 class="h6 text-success"><i class="bi bi-funnel me-1"></i>2 · Clean</h3>
-        <p class="small text-secondary mb-0">Duplicates, missing values, and invalid prices are
-          removed; the result is a Prophet-ready <code>ds / y</code> dataset.</p>
-      </div>
+</section>
+
+<!-- ===== Tech Stack ===== -->
+<section class="section" id="tech-section">
+    <div class="container">
+        <div class="section-header">
+            <h2 class="section-title">Technology Stack</h2>
+        </div>
+        <div class="tech-grid">
+            <div class="tech-badge">Python 3.12</div>
+            <div class="tech-badge">TensorFlow / Keras</div>
+            <div class="tech-badge">Upstox API V3</div>
+            <div class="tech-badge">Flask</div>
+            <div class="tech-badge">SQLite</div>
+            <div class="tech-badge">Pandas</div>
+            <div class="tech-badge">NumPy</div>
+            <div class="tech-badge">Scikit-learn</div>
+            <div class="tech-badge">Plotly</div>
+            <div class="tech-badge">OAuth 2.0</div>
+        </div>
     </div>
-    <div class="col-md-4">
-      <div class="p-3 rounded-3 h-100 border">
-        <h3 class="h6 text-success"><i class="bi bi-search me-1"></i>3 · Explore</h3>
-        <p class="small text-secondary mb-0">Closing prices, open-vs-close, volume, 20/50-day
-          moving averages, and daily returns reveal the stock's character.</p>
-      </div>
-    </div>
-    <div class="col-md-6">
-      <div class="p-3 rounded-3 h-100 border">
-        <h3 class="h6 text-success"><i class="bi bi-cpu me-1"></i>4 · Forecast</h3>
-        <p class="small text-secondary mb-0">Prophet fits trend + weekly/yearly seasonality and
-          projects 7, 30, or 60 <strong>business days</strong> ahead with a 95% uncertainty band.</p>
-      </div>
-    </div>
-    <div class="col-md-6">
-      <div class="p-3 rounded-3 h-100 border">
-        <h3 class="h6 text-success"><i class="bi bi-clipboard-check me-1"></i>5 · Evaluate</h3>
-        <p class="small text-secondary mb-0">A chronological 80/20 hold-out scores MAE, RMSE and
-          MAPE against real prices - and against a naive last-price baseline.</p>
-      </div>
-    </div>
-  </div>
 </section>
 {% endblock %}

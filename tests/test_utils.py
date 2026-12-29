@@ -37,14 +37,14 @@ class TestEnsureDirs:
 
 class TestValidateTicker:
     def test_accepts_known_ticker(self):
-        assert utils.validate_ticker("RELIANCE.NS") == "RELIANCE.NS"
+        assert utils.validate_ticker("RELIANCE") == "RELIANCE"
 
     def test_accepts_known_ticker_case_insensitive(self):
-        assert utils.validate_ticker("reliance.ns") == "RELIANCE.NS"
+        assert utils.validate_ticker("reliance") == "RELIANCE"
 
     def test_rejects_unknown_ticker(self):
         with pytest.raises(utils.InvalidTickerError):
-            utils.validate_ticker("NOTASTOCK.NS")
+            utils.validate_ticker("NOTASTOCK")
 
     def test_rejects_empty_ticker(self):
         with pytest.raises(utils.InvalidTickerError):
@@ -66,13 +66,15 @@ class TestJsonHelpers:
 
 
 class TestConfig:
-    def test_five_nse_stocks_defined(self):
-        assert len(config.STOCKS) == 5
-        assert "RELIANCE.NS" in config.STOCKS
-        assert "TCS.NS" in config.STOCKS
+    def test_universe_has_all_nse_equities(self):
+        from src.instruments import load_universe, resolve
+        universe = load_universe()
+        assert len(universe) == 2248
+        assert resolve("RELIANCE") is not None
+        assert resolve("TCS") is not None
 
-    def test_default_period_is_five_years(self):
-        assert config.DEFAULT_PERIOD == "5y"
+    def test_default_window_starts_in_2022(self):
+        assert config.DEFAULT_FROM_DATE == "2022-01-01"
 
     def test_horizons_include_7_30_60(self):
         for h in (7, 30, 60):

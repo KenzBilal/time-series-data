@@ -1,80 +1,75 @@
 """
-Central configuration for the Stock Market Forecast project.
+Central configuration — Time Series Data: Upstox API V3 + Keras LSTM
+=============================================================================
+All project-wide constants live here. Import this module anywhere you need
+a path, a setting, or an API URL. Never hard-code values in other modules.
 
-Everything that a user might reasonably want to change (stocks, time range,
-forecast horizons, train/test split ratio, Prophet seasonality settings) is
-defined here ONCE so that modules never hard-code magic numbers.
-
-Inputs : none (import-time constants, plus optional .env overrides)
-Outputs: plain Python constants used by every other module.
+Inputs : .env file (optional — sensible defaults exist for every setting)
+Outputs: plain Python constants consumed by all other modules
 """
 import os
+import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 # ---------------------------------------------------------------------------
-# Paths - all relative to the project root, whatever machine we run on.
+# Paths — all relative to the project root
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 
-DATA_RAW_DIR = BASE_DIR / "data" / "raw"           # raw CSVs straight from yfinance
-DATA_PROCESSED_DIR = BASE_DIR / "data" / "processed"  # cleaned + Prophet-format CSVs
-MODELS_DIR = BASE_DIR / "models"                    # joblib-saved Prophet models
-FIGURES_DIR = BASE_DIR / "reports" / "figures"      # EDA charts (HTML + PNG)
-RESULTS_DIR = BASE_DIR / "reports" / "results"      # evaluation metrics JSON
-
-TEMPLATE_DIR = BASE_DIR / "templates"
-STATIC_DIR = BASE_DIR / "static"
-
-# ---------------------------------------------------------------------------
-# Stock universe - NSE-listed companies available on Yahoo Finance.
-# Yahoo ticker format: <SYMBOL>.NS  (".NS" = National Stock Exchange of India)
-# ---------------------------------------------------------------------------
-STOCKS = {
-    "RELIANCE.NS": "Reliance Industries",
-    "TCS.NS": "Tata Consultancy Services",
-    "INFY.NS": "Infosys",
-    "HDFCBANK.NS": "HDFC Bank",
-    "ICICIBANK.NS": "ICICI Bank",
-}
+DATA_RAW_DIR       = BASE_DIR / "data"    / "raw"
+DATA_PROCESSED_DIR = BASE_DIR / "data"    / "processed"
+MODELS_DIR         = BASE_DIR / "models"
+FIGURES_DIR        = BASE_DIR / "reports" / "figures"
+RESULTS_DIR        = BASE_DIR / "reports" / "results"
+ANALYSES_DB        = BASE_DIR / "data" / "analyses.db"   # stored opinions
+TEMPLATE_DIR       = BASE_DIR / "templates"
+STATIC_DIR         = BASE_DIR / "static"
 
 # ---------------------------------------------------------------------------
-# Data collection defaults
+# Upstox API V3 endpoints
 # ---------------------------------------------------------------------------
-DEFAULT_PERIOD = "5y"        # yfinance period string: 5 years of daily data
-MIN_RECORDS = 30             # refuse to forecast a series shorter than this
-DEFAULT_INTERVAL = "1d"      # daily bars
+UPSTOX_BASE_URL    = "https://api.upstox.com"
+UPSTOX_AUTH_URL    = "https://api.upstox.com/v2/login/authorization/dialog"
+UPSTOX_TOKEN_URL   = "https://api.upstox.com/v2/login/authorization/token"
+# V3 historical candle: /v3/historical-candle/{key}/{unit}/{interval}/{to}/{from}
+UPSTOX_HISTORY_URL = "https://api.upstox.com/v3/historical-candle"
 
 # ---------------------------------------------------------------------------
-# Train / test split - CHRONOLOGICAL, never random (time-series rule).
-# First TRAIN_RATIO of rows -> training, last (1 - TRAIN_RATIO) -> test.
+# Data collection
 # ---------------------------------------------------------------------------
-TRAIN_RATIO = 0.8
+DEFAULT_FROM_DATE = "2022-01-01"   # start of data window (2+ years)
+MIN_RECORDS = 100                  # minimum rows required for training
 
 # ---------------------------------------------------------------------------
-# Forecast horizons offered to the user (in business days)
+# LSTM hyperparameters
+# ---------------------------------------------------------------------------
+LSTM_LOOKBACK         = 60     # sliding window: 60 previous trading sessions
+LSTM_EPOCHS           = 50
+LSTM_BATCH_SIZE       = 32
+LSTM_VALIDATION_SPLIT = 0.1   # 10% of training data used for val loss
+LSTM_PATIENCE         = 10    # EarlyStopping: stop if no improvement for N epochs
+TRAIN_RATIO           = 0.8   # chronological 80/20 train-test split
+
+# ---------------------------------------------------------------------------
+# Forecast horizons offered to the user (in trading sessions)
 # ---------------------------------------------------------------------------
 FORECAST_HORIZONS = [7, 30, 60]
 
 # ---------------------------------------------------------------------------
-# Prophet model settings
-# ---------------------------------------------------------------------------
-PROPHET_SETTINGS = {
-    # Stock prices have a strong weekly rhythm (Mon-Fri trading), a possible
-    # yearly rhythm (festival/budget seasons), and an additive trend.
-    "weekly_seasonality": True,
-    "yearly_seasonality": True,
-    "daily_seasonality": False,   # daily bars -> no intraday seasonality
-    "seasonality_mode": "additive",
-    # Uncertainty interval: Prophet returns yhat_lower / yhat_upper.
-    "interval_width": 0.95,       # 95% uncertainty interval
-}
-
-# ---------------------------------------------------------------------------
-# Optional .env overrides (never required - sensible defaults above)
+# .env overrides — loaded after all defaults are set
 # ---------------------------------------------------------------------------
 load_dotenv(BASE_DIR / ".env")
-FLASK_HOST = os.getenv("FLASK_HOST", "127.0.0.1")
-FLASK_PORT = int(os.getenv("FLASK_PORT", "5000"))
-FLASK_DEBUG = os.getenv("FLASK_DEBUG", "1") == "1"
+
+FLASK_HOST       = os.getenv("FLASK_HOST", "127.0.0.1")
+FLASK_PORT       = int(os.getenv("FLASK_PORT", "5000"))
+FLASK_DEBUG      = os.getenv("FLASK_DEBUG", "0") == "1"
+FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY") or secrets.token_hex(32)
+
+UPSTOX_API_KEY      = os.getenv("UPSTOX_API_KEY", "")
+UPSTOX_API_SECRET   = os.getenv("UPSTOX_API_SECRET", "")
+UPSTOX_ACCESS_TOKEN = os.getenv("UPSTOX_ACCESS_TOKEN", "")
+UPSTOX_REDIRECT_URI = os.getenv(
+    "UPSTOX_REDIRECT_URI", "http://127.0.0.1:5000/auth/callback"
+)

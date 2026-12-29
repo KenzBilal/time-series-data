@@ -1,211 +1,318 @@
 """
-Module 5 - MODEL EVALUATION
-===========================
-Measures how well Prophet predicts prices it has NEVER seen, and compares
-it against a naive baseline so "the model works" is a proven claim, not a
-feeling.
+Module 5 — MODEL EVALUATION
+============================
+Objective 5: Evaluate the LSTM forecasting model using standard regression
+metrics and compare its performance against a naive baseline.
 
-METHODOLOGY - why the split is chronological:
-    Time series cannot be split RANDOMLY. If the model trains on December
-    and is tested on March, it has already seen the future. We therefore
-    train on the FIRST train_ratio of history and test on the LAST
-    remainder - the model only ever sees the past.
+--- Metrics Used (lower is always better) ---
 
-THE METRICS (lower is better for all three):
-    MAE   - Mean Absolute Error. "On a typical day my prediction is off by
-            X rupees." Same unit as the price, easiest to interpret.
-    RMSE  - Root Mean Squared Error. Like MAE but punishes big misses
-            harder (errors are squared first). RMSE >= MAE always; a large
-            gap between them means a few catastrophic predictions.
-    MAPE  - Mean Absolute Percentage Error. "Off by X% on average."
-            Scale-free, so you can compare RELIANCE (~1200 INR) with
-            HDFCBANK (~800 INR) fairly. Days with actual price 0 cannot
-            form a percentage and are excluded.
+MAE — Mean Absolute Error
+    MAE = mean(|actual_i − predicted_i|)
+    Interpretation: "On average, the prediction is off by ₹X."
+    Unit: same as the target variable (Indian Rupees).
+    Advantage: easy to interpret, not sensitive to outliers.
 
-THE BASELINE - last-price-carry-forward:
-    Predict tomorrow's price = today's price. Boring, but embarrassingly
-    hard to beat on short horizons. If Prophet cannot beat it, Prophet is
-    not adding value - and we say so in the results.
+RMSE — Root Mean Squared Error
+    RMSE = sqrt(mean((actual_i − predicted_i)²))
+    Interpretation: Similar to MAE but PENALISES large errors more.
+    RMSE ≥ MAE always. If RMSE >> MAE, there are occasional large errors.
+    Advantage: differentiable; widely used in finance.
 
-HOLIDAY ALIGNMENT: predictions are inner-joined with actual test dates, so
-a predicted NSE holiday (see forecasting module) is excluded from scoring
-instead of being falsely counted as an error.
+MAPE — Mean Absolute Percentage Error
+    MAPE = mean(|actual_i − predicted_i| / actual_i) × 100
+    Interpretation: "Predictions are off by X% on average."
+    Unit: percentage (scale-free — can compare different stocks).
+    Limitation: undefined when actual_i = 0 (handled by skipping zeros).
 
-Inputs : data/processed/<TICKER>_prophet.csv (ds, y)
-Outputs: reports/results/<TICKER>_evaluation.json + dict for the dashboard
+--- Naive Baseline ---
+The last-observation carry-forward baseline predicts:
+    predicted_t = actual_{t-1}
+i.e. "tomorrow's price equals today's price."
+
+This is surprisingly hard to beat on short horizons. If the LSTM's RMSE
+is not significantly lower than the baseline's RMSE, it provides little
+added value. The comparison demonstrates the model's genuine contribution.
+
+--- Viva Questions ---
+Q: Why use multiple metrics instead of just one?
+A: Each metric captures a different aspect of error:
+   MAE gives average error magnitude; RMSE reveals large error sensitivity;
+   MAPE allows cross-stock comparison. Relying on one metric can be misleading.
+
+Q: What is the naive baseline and why is it important?
+A: The naive baseline predicts no change (last value repeated). It represents
+   the simplest possible forecast. A model that cannot outperform this baseline
+   has failed to extract useful temporal patterns.
+
+Q: What is a good MAPE for stock price forecasting?
+A: There is no universal threshold. In practice, MAPE < 5% is considered
+   good for short-term forecasts. However, results depend heavily on stock
+   volatility, data volume, and the forecast horizon.
 """
+import json
 import logging
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 import config
-from src.forecasting import forecast_for_ticker, future_only
-from src.preprocessing import load_prophet
-from src.utils import ensure_dirs, save_json, validate_ticker
+from src.utils import ensure_dirs, validate_ticker, save_json
+from src import instruments
 
 logger = logging.getLogger(__name__)
 
 
-class EvaluationError(RuntimeError):
-    """Raised when a model cannot be evaluated on held-out data."""
+# ---------------------------------------------------------------------------
+# Individual metric functions
+# ---------------------------------------------------------------------------
 
-
-# --------------------------------------------------------------------------
-# Metric implementations (explicit formulas - no black boxes)
-# --------------------------------------------------------------------------
-def mae(actual, pred) -> float:
-    """Mean Absolute Error: average |actual - predicted|, in price units."""
-    a, p = _as_arrays(actual, pred)
-    return float(np.mean(np.abs(a - p)))
-
-
-def rmse(actual, pred) -> float:
-    """Root Mean Squared Error: sqrt of mean squared error, price units."""
-    a, p = _as_arrays(actual, pred)
-    return float(np.sqrt(np.mean((a - p) ** 2)))
-
-
-def mape(actual, pred) -> float:
-    """Mean Absolute Percentage Error, in percent.
-
-    Observations with actual == 0 are skipped (division would be undefined).
+def mae(actual: np.ndarray, predicted: np.ndarray) -> float:
     """
-    a, p = _as_arrays(actual, pred)
-    mask = a != 0
-    if not mask.any():
-        raise EvaluationError("MAPE undefined: every actual value is zero.")
-    return float(np.mean(np.abs((a[mask] - p[mask]) / a[mask])) * 100.0)
+    Mean Absolute Error.
 
-
-def _as_arrays(actual, pred) -> tuple[np.ndarray, np.ndarray]:
-    a = np.asarray(list(actual), dtype=float)
-    p = np.asarray(list(pred), dtype=float)
-    if a.shape != p.shape:
-        raise EvaluationError(
-            f"actual/predicted length mismatch: {a.shape} vs {p.shape}"
-        )
-    if a.size == 0:
-        raise EvaluationError("Cannot evaluate empty prediction sets.")
-    return a, p
-
-
-def evaluate_predictions(actual, pred) -> dict[str, float]:
-    """Compute all three metrics, rounded to 4 decimals for reporting."""
-    return {
-        "MAE": round(mae(actual, pred), 4),
-        "RMSE": round(rmse(actual, pred), 4),
-        "MAPE": round(mape(actual, pred), 4),
-    }
-
-
-# --------------------------------------------------------------------------
-# Split + baseline
-# --------------------------------------------------------------------------
-def chronological_split(df: pd.DataFrame, train_ratio: float = config.TRAIN_RATIO):
-    """Split (ds, y) history into (train, test) keeping strict time order.
-
-    The first train_ratio of rows trains; the rest is held out for testing.
-    """
-    if not 0 < train_ratio < 1:
-        raise EvaluationError(
-            f"train_ratio must be between 0 and 1, got {train_ratio}"
-        )
-    df = df.sort_values("ds").reset_index(drop=True)
-    split_at = int(len(df) * train_ratio)
-    return df.iloc[:split_at].copy(), df.iloc[split_at:].copy()
-
-
-def naive_baseline(train: pd.DataFrame, test: pd.DataFrame) -> pd.Series:
-    """Carry the last observed training price forward for every test day."""
-    last_close = float(train["Close"].iloc[-1]) if "Close" in train else float(train["y"].iloc[-1])
-    return pd.Series([last_close] * len(test), name="baseline_pred")
-
-
-# --------------------------------------------------------------------------
-# Full evaluation for one stock
-# --------------------------------------------------------------------------
-def evaluate_stock(
-    ticker: str,
-    train_ratio: float = config.TRAIN_RATIO,
-    periods: int | None = None,
-    settings: dict | None = None,
-) -> dict:
-    """Train Prophet on the training window only, forecast the test window,
-    score it against actual prices, and compare with the naive baseline.
+    Args:
+        actual:    Array of true values.
+        predicted: Array of predicted values.
 
     Returns:
-        {"prophet_metrics", "baseline_metrics", "prophet_beats_baseline",
-         "n_train", "n_test", "evaluated_dates", "comparison", "results_path"}
+        MAE as a float, rounded to 4 decimal places.
     """
-    ticker = validate_ticker(ticker)
-    df = load_prophet(ticker)                       # [ds, y]
-    train, test = chronological_split(df, train_ratio)
+    actual    = np.asarray(actual,    dtype=np.float64)
+    predicted = np.asarray(predicted, dtype=np.float64)
+    return float(round(np.mean(np.abs(actual - predicted)), 4))
 
-    # Train EXCLUSIVELY on the past: test rows never reach Prophet.fit().
-    horizon = periods or len(test)
-    result = forecast_for_ticker(
-        ticker, periods=horizon, settings=settings, df_prophet=train,
-        persist=False,     # never overwrite the production (full-history) model
+
+def rmse(actual: np.ndarray, predicted: np.ndarray) -> float:
+    """
+    Root Mean Squared Error.
+
+    Args:
+        actual:    Array of true values.
+        predicted: Array of predicted values.
+
+    Returns:
+        RMSE as a float, rounded to 4 decimal places.
+    """
+    actual    = np.asarray(actual,    dtype=np.float64)
+    predicted = np.asarray(predicted, dtype=np.float64)
+    return float(round(np.sqrt(np.mean((actual - predicted) ** 2)), 4))
+
+
+def mape(actual: np.ndarray, predicted: np.ndarray) -> float:
+    """
+    Mean Absolute Percentage Error.
+
+    Zero actual values are excluded to avoid division-by-zero.
+
+    Args:
+        actual:    Array of true values.
+        predicted: Array of predicted values.
+
+    Returns:
+        MAPE as a float (percentage), rounded to 4 decimal places.
+        Returns 0.0 if all actual values are zero (edge case).
+    """
+    actual    = np.asarray(actual,    dtype=np.float64)
+    predicted = np.asarray(predicted, dtype=np.float64)
+    mask = actual != 0
+    if not mask.any():
+        return 0.0
+    return float(round(
+        np.mean(np.abs((actual[mask] - predicted[mask]) / actual[mask])) * 100,
+        4,
+    ))
+
+
+# ---------------------------------------------------------------------------
+# Evaluation bundle
+# ---------------------------------------------------------------------------
+
+def evaluate_predictions(
+    actual: np.ndarray,
+    predicted: np.ndarray,
+) -> dict:
+    """
+    Compute MAE, RMSE, and MAPE for a set of predictions.
+
+    Args:
+        actual:    1-D array of true prices (INR).
+        predicted: 1-D array of predicted prices (INR).
+
+    Returns:
+        dict with keys: mae, rmse, mape
+    """
+    return {
+        "mae":  mae(actual, predicted),
+        "rmse": rmse(actual, predicted),
+        "mape": mape(actual, predicted),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Naive baseline
+# ---------------------------------------------------------------------------
+
+def naive_baseline_predictions(
+    train_close_series: np.ndarray,
+    test_close_series: np.ndarray,
+) -> np.ndarray:
+    """
+    Generate naive last-observation baseline predictions for the test set.
+
+    Prediction rule: predicted_t = actual_{t-1}
+    Seed: last training price (for the very first test prediction).
+
+    Args:
+        train_close_series: Close prices from the training period.
+        test_close_series:  Close prices from the test period.
+
+    Returns:
+        np.ndarray of predicted prices, same length as test_close_series.
+    """
+    seed  = float(train_close_series[-1])
+    preds = [seed] + list(test_close_series[:-1])
+    return np.array(preds, dtype=np.float64)
+
+
+# ---------------------------------------------------------------------------
+# Full per-ticker evaluation
+# ---------------------------------------------------------------------------
+
+def evaluate_stock(
+    ticker: str,
+    access_token: str | None = None,
+    auto_train: bool = False,
+) -> dict:
+    """
+    End-to-end evaluation for *ticker*:
+        1. Load processed data.
+        2. Load trained LSTM model (or train if *auto_train=True*).
+        3. Predict on test set using the persisted scaler when available.
+        4. Compute LSTM metrics and naive baseline metrics.
+        5. Save JSON results.
+
+    Args:
+        ticker:       e.g. 'RELIANCE'.
+        access_token: Not used here (data already on disk). Kept for API consistency.
+        auto_train:   When True, train a model if none exists yet.
+
+    Returns:
+        dict with keys:
+            ticker, company, n_train, n_test,
+            lstm  → {mae, rmse, mape},
+            baseline → {mae, rmse, mape},
+            test_dates, actual_prices, lstm_predictions, baseline_predictions
+    """
+    from src.preprocessing import load_processed, prepare_lstm_data, load_scaler
+    from src.lstm_model import (
+        build_model, train_model, load_model, model_exists,
     )
-    predictions = future_only(result["forecast"])[["ds", "yhat", "yhat_lower", "yhat_upper"]]
 
-    # Inner join: score only dates that are both predicted and actually traded.
-    comparison = test.merge(predictions, on="ds", how="inner")
-    if comparison.empty:
-        raise EvaluationError(
-            f"{ticker}: no overlapping dates between the {horizon}-day forecast "
-            "and the held-out test window - cannot score the model."
+    ticker = validate_ticker(ticker)
+    ensure_dirs()
+
+    # Load and prepare data
+    df_processed = load_processed(ticker)
+    data = prepare_lstm_data(df_processed)
+    scaler = data["scaler"]
+
+    # Load existing model (never silently train during a GET request)
+    if model_exists(ticker):
+        logger.info("Loading existing model for %s", ticker)
+        model = load_model(ticker)
+        try:
+            scaler = load_scaler(ticker)
+        except FileNotFoundError:
+            logger.warning("Persisted scaler missing for %s; using freshly fitted scaler.", ticker)
+    elif auto_train:
+        logger.info("No saved model found — training now for %s", ticker)
+        model = build_model()
+        train_model(model, data["X_train"], data["y_train"])
+    else:
+        raise FileNotFoundError(
+            f"No trained model found for '{ticker}'. Train the model first."
         )
 
-    actual = comparison["y"].tolist()
-    predicted = comparison["yhat"].tolist()
-    prophet_metrics = evaluate_predictions(actual, predicted)
-
-    # Baseline: today's price = tomorrow's price, scored on the SAME dates.
-    last_train_price = float(train["y"].iloc[-1])
-    baseline_metrics = evaluate_predictions(
-        actual, [last_train_price] * len(comparison)
+    # Re-scale test sequences with the exact scaler used by the loaded model
+    train_close = data["train_df"]["Close"].values.reshape(-1, 1)
+    test_close = data["test_df"]["Close"].values.reshape(-1, 1)
+    scaled_train = scaler.transform(train_close).flatten()
+    scaled_test = scaler.transform(test_close).flatten()
+    from src.preprocessing import create_sequences
+    import numpy as _np
+    X_test, y_test = create_sequences(
+        _np.concatenate([scaled_train[-config.LSTM_LOOKBACK:], scaled_test]),
+        config.LSTM_LOOKBACK,
     )
 
-    comparison["baseline"] = last_train_price
-    beats = {
-        m: prophet_metrics[m] < baseline_metrics[m] for m in prophet_metrics
+    # Predict on test sequences
+    pred_scaled = model.predict(X_test, verbose=0).flatten()
+    pred_inr    = scaler.inverse_transform(pred_scaled.reshape(-1, 1)).flatten()
+    actual_inr  = scaler.inverse_transform(y_test.reshape(-1, 1)).flatten()
+
+    test_df = data["test_df"]
+    test_dates = test_df["Date"].dt.strftime("%Y-%m-%d").tolist()
+    n = len(actual_inr)
+    if len(test_dates) > n:
+        test_dates = test_dates[-n:]
+
+    # Naive baseline: last train value extended
+    train_df   = data["train_df"]
+    baseline   = naive_baseline_predictions(
+        train_df["Close"].values,
+        actual_inr,
+    )
+
+    lstm_metrics     = evaluate_predictions(actual_inr, pred_inr)
+    baseline_metrics = evaluate_predictions(actual_inr, baseline)
+
+    result = {
+        "ticker":       ticker,
+        "company":      instruments.name_of(ticker),
+        "n_train":      data["n_train"],
+        "n_test":       data["n_test"],
+        "lstm":         lstm_metrics,
+        "baseline":     baseline_metrics,
+        "test_dates":          test_dates,
+        "actual_prices":       [round(float(v), 2) for v in actual_inr],
+        "lstm_predictions":    [round(float(v), 2) for v in pred_inr],
+        "baseline_predictions":[round(float(v), 2) for v in baseline],
     }
 
-    ensure_dirs()
-    results_path = config.RESULTS_DIR / f"{ticker}_evaluation.json"
-    payload = {
-        "ticker": ticker,
-        "train_ratio": train_ratio,
-        "n_train": int(len(train)),
-        "n_test": int(len(test)),
-        "n_scored_days": int(len(comparison)),
-        "prophet_metrics": prophet_metrics,
-        "baseline_metrics": baseline_metrics,
-        "prophet_beats_baseline": beats,
-        "last_train_price": round(last_train_price, 2),
-        "evaluated_dates": [str(d.date()) for d in comparison["ds"]],
-    }
-    save_json(payload, results_path)
+    # Persist
+    out_path = config.RESULTS_DIR / f"{ticker}_evaluation.json"
+    save_json(result, out_path)
     logger.info(
-        "%s evaluation: Prophet MAE=%.2f RMSE=%.2f MAPE=%.2f%% | baseline MAPE=%.2f%%",
-        ticker, prophet_metrics["MAE"], prophet_metrics["RMSE"],
-        prophet_metrics["MAPE"], baseline_metrics["MAPE"],
+        "Evaluation for %s: LSTM MAE=%.2f RMSE=%.2f MAPE=%.2f%% | "
+        "Baseline MAE=%.2f RMSE=%.2f MAPE=%.2f%%",
+        ticker,
+        lstm_metrics["mae"], lstm_metrics["rmse"], lstm_metrics["mape"],
+        baseline_metrics["mae"], baseline_metrics["rmse"], baseline_metrics["mape"],
     )
-    return {**payload, "comparison": comparison, "results_path": results_path}
+    return result
 
+
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    for tk in config.STOCKS:
+    import sys
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+    tickers = instruments.default_symbols()
+    for tk in tickers:
         try:
-            r = evaluate_stock(tk)
-            pm, bm = r["prophet_metrics"], r["baseline_metrics"]
-            verdict = "PROPHET WINS" if r["prophet_beats_baseline"]["MAPE"] else "BASELINE WINS"
-            print(f"{tk:<14} days={r['n_scored_days']:>3} | "
-                  f"Prophet  MAE={pm['MAE']:>8.2f} RMSE={pm['RMSE']:>8.2f} MAPE={pm['MAPE']:>6.2f}% | "
-                  f"Baseline MAE={bm['MAE']:>8.2f} MAPE={bm['MAPE']:>6.2f}% | {verdict}")
+            res = evaluate_stock(tk, auto_train=True)
+            print(
+                f"\n{tk} ({res['company']})\n"
+                f"  LSTM:     MAE={res['lstm']['mae']:.2f}  "
+                f"RMSE={res['lstm']['rmse']:.2f}  "
+                f"MAPE={res['lstm']['mape']:.2f}%\n"
+                f"  Baseline: MAE={res['baseline']['mae']:.2f}  "
+                f"RMSE={res['baseline']['rmse']:.2f}  "
+                f"MAPE={res['baseline']['mape']:.2f}%"
+            )
         except Exception as exc:
-            print(f"{tk:<14} FAILED: {exc}")
+            print(f"{tk}: FAILED — {exc}")
+    sys.exit(0)

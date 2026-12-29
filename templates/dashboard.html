@@ -1,131 +1,211 @@
 {% extends "base.html" %}
-{% block title %}Dashboard · NSE Stock Forecaster{% endblock %}
+{% block title %}{{ selected_ticker }} — Time Series Data{% endblock %}
 
 {% block content %}
-<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-  <h1 class="h4 mb-0">Forecast Dashboard</h1>
-  <div class="text-secondary small" id="dataStamp"></div>
-</div>
+<div class="dash-container">
+<div class="dash">
 
-<!-- Controls -->
-<div class="controls rounded-3 p-3 mb-4 border">
-  <div class="row g-3 align-items-end">
-    <div class="col-12 col-md-5">
-      <label class="form-label small text-secondary" for="stockSelect">Stock (NSE)</label>
-      <select id="stockSelect" class="form-select">
-        {% for s in stocks %}
-        <option value="{{ s.symbol }}" {% if s.symbol == preselect %}selected{% endif %}>
-          {{ s.symbol }} — {{ s.name }}
-        </option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="col-8 col-md-4">
-      <label class="form-label small text-secondary" for="horizonSelect">Forecast horizon</label>
-      <select id="horizonSelect" class="form-select">
-        {% for h in horizons %}
-        <option value="{{ h }}">{{ h }} business days</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="col-4 col-md-3 d-grid">
-      <button id="analyzeBtn" class="btn btn-success">
-        <span class="spinner-border spinner-border-sm me-1 d-none" id="btnSpin"></span>
-        Analyze
-      </button>
-    </div>
-  </div>
-</div>
-
-<!-- Error banner -->
-<div id="errorBox" class="alert alert-danger d-none" role="alert"></div>
-
-<!-- Loading overlay -->
-<div id="loadingBox" class="text-center py-5 d-none">
-  <div class="spinner-border text-success mb-3" style="width:3rem;height:3rem"></div>
-  <div class="text-secondary">Downloading data, training Prophet, evaluating model&hellip;<br>
-    <small>First analysis of a stock takes ~2–5 seconds.</small></div>
-</div>
-
-<!-- Results -->
-<div id="results" class="d-none">
-  <!-- Summary cards -->
-  <div class="row g-3 mb-4">
-    <div class="col-12 col-md-3">
-      <div class="card h-100"><div class="card-body">
-        <div class="small text-secondary">Last traded close</div>
-        <div class="fs-4 fw-semibold" id="lastClose">—</div>
-        <div class="small text-secondary" id="lastDate"></div>
-      </div></div>
-    </div>
-    <div class="col-12 col-md-3">
-      <div class="card h-100"><div class="card-body">
-        <div class="small text-secondary">Forecast <span id="horizonLabel"></span></div>
-        <div class="fs-4 fw-semibold" id="predPrice">—</div>
-        <div class="small" id="predChange"></div>
-      </div></div>
-    </div>
-    <div class="col-12 col-md-3">
-      <div class="card h-100"><div class="card-body">
-        <div class="small text-secondary">95% uncertainty band</div>
-        <div class="fs-6 fw-semibold" id="predInterval">—</div>
-        <div class="small text-secondary">lower – upper bound</div>
-      </div></div>
-    </div>
-    <div class="col-12 col-md-3">
-      <div class="card h-100"><div class="card-body">
-        <div class="small text-secondary">Prophet vs baseline (MAPE)</div>
-        <div class="fs-6 fw-semibold" id="verdict">—</div>
-        <div class="small text-secondary" id="verdictDetail"></div>
-      </div></div>
-    </div>
-  </div>
-
-  <!-- Charts -->
-  <div class="row g-3 mb-3">
-    <div class="col-12">
-      <div class="card"><div class="card-body">
-        <h2 class="h6 mb-3">Historical close &amp; Prophet forecast <span class="text-secondary fw-normal">(dashed = prediction, band = 95% uncertainty)</span></h2>
-        <div id="forecastChart" style="height:420px"></div>
-      </div></div>
-    </div>
-  </div>
-
-  <div class="row g-3 mb-3">
-    <div class="col-12 col-lg-7">
-      <div class="card h-100"><div class="card-body">
-        <h2 class="h6 mb-3">Evaluation: held-out actual vs predicted <span class="text-secondary fw-normal">(chronological 80/20 split)</span></h2>
-        <div id="evalChart" style="height:340px"></div>
-      </div></div>
-    </div>
-    <div class="col-12 col-lg-5">
-      <div class="card h-100"><div class="card-body">
-        <h2 class="h6 mb-3">Model evaluation metrics</h2>
-        <div class="table-responsive">
-          <table class="table table-sm align-middle mb-2" id="metricsTable">
-            <thead><tr><th class="text-secondary">Metric</th><th class="text-secondary">Prophet</th><th class="text-secondary">Naive baseline</th></tr></thead>
-            <tbody></tbody>
-          </table>
+    <!-- ── Instrument search + live status ── -->
+    <header class="dash-head">
+        <div class="search-wrap">
+            <input type="text" id="symbol-search" class="search-input"
+                   placeholder="Search 2,248 NSE stocks… (e.g. RELIANCE, INFY, TCS)"
+                   autocomplete="off" spellcheck="false"
+                   aria-label="Search stocks" aria-expanded="false" aria-autocomplete="list">
+            <ul id="search-results" class="search-results" role="listbox" hidden></ul>
         </div>
-        <p class="small text-secondary mb-0" id="metricsExplain"></p>
-      </div></div>
-    </div>
-  </div>
+        <div class="current-instrument">
+            <span id="current-symbol">{{ selected_ticker }}</span>
+            <span id="current-name">{{ selected_name }}</span>
+        </div>
+        <div class="status-pills" aria-live="polite">
+            <span class="pill pill-muted" id="pill-data">Data: —</span>
+            <span class="pill pill-muted" id="pill-model">Model: —</span>
+        </div>
+    </header>
 
-  <div class="row g-3">
-    <div class="col-12">
-      <div class="card"><div class="card-body">
-        <h2 class="h6 mb-3">Descriptive statistics <span class="text-secondary fw-normal">(full traded history)</span></h2>
-        <div class="row g-2 small" id="statsGrid"></div>
-      </div></div>
+    <!-- ── Quick stock chips ── -->
+    <div class="quick-chips" aria-label="Featured stocks">
+        <span class="muted">Quick pick:</span>
+        {% for s in stocks[:6] %}
+        <button type="button" class="chip-btn {% if s.ticker == selected_ticker %}active{% endif %}"
+                data-symbol="{{ s.ticker }}" data-name="{{ s.company }}">{{ s.ticker }}</button>
+        {% endfor %}
     </div>
-  </div>
 
-  <p class="small text-secondary mt-4 mb-0" id="disclaimer"></p>
+    <!-- ── Tabs ── -->
+    <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="opinion" role="tab" id="tab-opinion-btn">Opinion</button>
+        <button class="tab-btn"        data-tab="series"  role="tab" id="tab-series-btn">Time Series</button>
+        <button class="tab-btn"        data-tab="history" role="tab" id="tab-history-btn">History <span class="tab-count" id="history-count">0</span></button>
+    </nav>
+
+    <div class="alert-banner" id="alert-banner" role="alert" style="display:none">
+        <span id="alert-text"></span>
+        <button class="alert-close" id="alert-close" type="button" aria-label="Close">✕</button>
+    </div>
+
+    <!-- ══════════════ OPINION ══════════════ -->
+    <section class="tab-panel active" id="panel-opinion" role="tabpanel">
+
+        <div class="panel actions-bar">
+            <div>
+                <div class="panel-title">Trading Opinion</div>
+                <div class="muted">Weighted multi-signal score over trend, price, RSI-14, MACD and optional LSTM forecast.</div>
+            </div>
+            <label class="chk"><input type="checkbox" id="use-forecast"> include LSTM forecast</label>
+            <button class="btn btn-primary" id="btn-analyze" type="button">Analyze</button>
+        </div>
+
+        <!-- empty -->
+        <div class="panel empty" id="opinion-empty">
+            <div class="placeholder-icon">🎯</div>
+            <p>Pick a stock and press <strong>Analyze</strong> for a BUY / SELL / HOLD verdict. Missing data is fetched automatically.</p>
+        </div>
+
+        <!-- result -->
+        <div id="opinion-card" style="display:none">
+            <div class="panel verdict-panel">
+                <div class="verdict-block">
+                    <span class="verdict-badge" id="verdict-badge">—</span>
+                    <div class="conf-wrap">
+                        <div class="conf-track"><div class="conf-fill" id="confidence-bar"></div></div>
+                        <div class="conf-label"><span id="confidence-pct">0</span>% confidence · score <span id="opinion-score">0</span></div>
+                    </div>
+                </div>
+                <div class="verdict-meta">
+                    <div id="opinion-summary" class="summary-text">—</div>
+                    <div class="muted" id="opinion-stored">—</div>
+                </div>
+            </div>
+
+            <div class="two-col">
+                <div class="panel">
+                    <div class="panel-header"><h2 class="panel-title">Rationale</h2></div>
+                    <ul class="rationale" id="rationale-list"></ul>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header"><h2 class="panel-title">Indicators</h2></div>
+                    <table class="data-table">
+                        <thead><tr><th>Indicator</th><th>Value</th></tr></thead>
+                        <tbody id="indicators-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-header"><h2 class="panel-title">Signal Breakdown</h2></div>
+                <table class="data-table">
+                    <thead><tr><th>Signal</th><th>Value</th><th>Effect</th><th>Note</th></tr></thead>
+                    <tbody id="signals-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- ══════════════ TIME SERIES ══════════════ -->
+    <section class="tab-panel" id="panel-series" role="tabpanel">
+
+        <div class="panel actions-bar">
+            <div>
+                <div class="panel-title">Time Series Analysis</div>
+                <div class="muted">Step 1: Collect data · Step 2: Train LSTM · Step 3: Forecast future sessions.</div>
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-outline" id="btn-collect" type="button">1. Collect Data</button>
+                <button class="btn btn-outline" id="btn-train" type="button">2. Train LSTM</button>
+                <select id="horizon-select" class="form-select horizon-select" aria-label="Forecast horizon">
+                    {% for h in horizons %}
+                    <option value="{{ h }}" {% if h == 30 %}selected{% endif %}>{{ h }} days</option>
+                    {% endfor %}
+                </select>
+                <button class="btn btn-primary" id="btn-forecast" type="button">3. Forecast</button>
+            </div>
+        </div>
+
+        <div class="cards-row">
+            <div class="metric-card"><div class="metric-label">Last Close</div>
+                <div class="metric-value" id="val-last-close">—</div><div class="metric-sub" id="sub-last-date">—</div></div>
+            <div class="metric-card"><div class="metric-label">Forecast Price</div>
+                <div class="metric-value" id="val-forecast-price">—</div><div class="metric-sub" id="sub-forecast-horizon">—</div></div>
+            <div class="metric-card"><div class="metric-label">Expected Change</div>
+                <div class="metric-value" id="val-change">—</div><div class="metric-sub" id="sub-direction">—</div></div>
+            <div class="metric-card"><div class="metric-label">Model MAPE</div>
+                <div class="metric-value" id="val-mape">—</div><div class="metric-sub" id="sub-mape">vs naive baseline</div></div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">
+                <h2 class="panel-title" id="chart-title">Price &amp; Forecast</h2>
+                <div class="eda-tabs" role="tablist" id="eda-tabs">
+                    <button class="eda-tab active" data-chart="close" type="button">Close</button>
+                    <button class="eda-tab" data-chart="ohlcv" type="button">Candlestick</button>
+                    <button class="eda-tab" data-chart="ma" type="button">Moving Avg</button>
+                    <button class="eda-tab" data-chart="returns" type="button">Returns</button>
+                    <button class="eda-tab" data-chart="eval" type="button">Actual vs Pred</button>
+                    <button class="eda-tab" data-chart="loss" type="button">Loss</button>
+                </div>
+            </div>
+            <div class="chart-container" id="chart-main">
+                <div class="chart-placeholder" id="placeholder-main">
+                    <div class="placeholder-icon">📈</div>
+                    <p>Collect data to render charts</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">
+                <h2 class="panel-title">Evaluation Metrics</h2>
+                <div class="panel-badge">LSTM vs Naive Baseline (1-step hold-out)</div>
+            </div>
+            <table class="data-table">
+                <thead><tr><th>Metric</th><th>LSTM</th><th>Naive Baseline</th><th>vs Baseline</th></tr></thead>
+                <tbody id="metrics-tbody">
+                    <tr><td colspan="4" class="table-empty">Train the model to see metrics</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- ══════════════ HISTORY ══════════════ -->
+    <section class="tab-panel" id="panel-history" role="tabpanel">
+        <div class="panel actions-bar">
+            <div>
+                <div class="panel-title">Stored Analyses</div>
+                <div class="muted">Every opinion is saved to SQLite. Click any row to reload it.</div>
+            </div>
+            <button class="btn btn-outline" id="btn-refresh-history" type="button">Refresh</button>
+        </div>
+
+        <div class="panel table-wrap">
+            <table class="data-table">
+                <thead><tr>
+                    <th>When</th><th>Symbol</th><th>Verdict</th>
+                    <th>Conf.</th><th>Score</th><th>Summary</th><th>Action</th>
+                </tr></thead>
+                <tbody id="history-tbody">
+                    <tr><td colspan="7" class="table-empty">No analyses stored yet</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <div class="disclaimer-box">
+        <strong>⚠ Academic Disclaimer:</strong> Forecasts and opinions are computed from historical
+        price patterns only. They do not account for news, earnings, or market shocks. Not financial advice.
+    </div>
+</div>
 </div>
 {% endblock %}
 
 {% block scripts %}
-<script>window.PRESELECT = {{ preselect | tojson }};</script>
 <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+<script>
+    window.INITIAL_TICKER = "{{ selected_ticker }}";
+    window.INITIAL_NAME   = "{{ selected_name }}";
+    window.FORECAST_HORIZONS = {{ horizons | tojson }};
+    document.addEventListener('DOMContentLoaded', () => Dashboard.init(window.INITIAL_TICKER));
+</script>
 {% endblock %}

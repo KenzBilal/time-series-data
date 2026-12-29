@@ -1,72 +1,127 @@
 """
-Shared helper utilities used by every pipeline module.
+Shared utilities — error classes, directory helpers, validation, JSON I/O.
 
-Responsibilities:
-    - ensure_dirs(): create the project folder tree on first run
-    - validate_ticker(): reject unknown / malformed stock symbols
-    - save_json() / load_json(): persist results (metrics, stats) to disk
-
-Inputs : plain Python values (strings, dicts, pathlib paths)
-Outputs: created directories, JSON files, or raised, descriptive exceptions.
+All other modules import from here to avoid circular dependencies and
+to keep cross-cutting concerns in one place.
 """
 import json
+import logging
+import os
 from pathlib import Path
 
 import config
 
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Custom exception hierarchy
+# ---------------------------------------------------------------------------
 
 class InvalidTickerError(ValueError):
-    """Raised when a ticker symbol is not in the configured stock universe."""
+    """Raised when a ticker symbol is not in the supported stock universe."""
 
+
+class DataError(RuntimeError):
+    """Raised for general data problems (missing file, corrupt CSV, etc.)."""
+
+
+# ---------------------------------------------------------------------------
+# Directory management
+# ---------------------------------------------------------------------------
 
 def ensure_dirs() -> None:
-    """Create every directory the pipeline writes to.
-
-    Safe to call repeatedly (exist_ok=True), so the Flask app calls it at
-    startup and each script calls it at import/use time.
-    """
-    for path in (
+    """Create all required project directories if they do not already exist."""
+    dirs = [
         config.DATA_RAW_DIR,
         config.DATA_PROCESSED_DIR,
         config.MODELS_DIR,
         config.FIGURES_DIR,
         config.RESULTS_DIR,
-    ):
-        Path(path).mkdir(parents=True, exist_ok=True)
+    ]
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
 
+
+# ---------------------------------------------------------------------------
+# Ticker validation
+# ---------------------------------------------------------------------------
 
 def validate_ticker(ticker: str) -> str:
-    """Return the normalised ticker if it is in config.STOCKS, else raise.
+    """
+    Validate that *ticker* exists in the NSE instrument universe.
 
-    Matching is case-insensitive because Yahoo symbols are upper-case but
-    users may type lowercase.
+    Args:
+        ticker: Symbol to validate, e.g. 'RELIANCE'.
+
+    Returns:
+        The uppercased symbol if valid.
 
     Raises:
-        InvalidTickerError: ticker missing, empty, or not in STOCKS.
+        InvalidTickerError: If the symbol is not in data/instruments.json.
+
+    Why validate early?
+        Failing fast with a clear message is better than discovering
+        a typo after a slow network call to the Upstox API.
     """
-    if not ticker or not isinstance(ticker, str):
-        raise InvalidTickerError(f"Invalid ticker: {ticker!r}")
-    normalised = ticker.strip().upper()
-    if normalised not in config.STOCKS:
+    # Imported inside the function: src.instruments imports this module for
+    # InvalidTickerError, so a top-level import would be circular.
+    from src.instruments import resolve
+
+    ticker = (ticker or "").strip().upper()
+    if resolve(ticker) is None:
         raise InvalidTickerError(
-            f"Unknown ticker {ticker!r}. Supported: {', '.join(config.STOCKS)}"
+            f"Unknown symbol '{ticker}'. Use /api/search to find available instruments."
         )
-    return normalised
+    return ticker
 
 
-def save_json(payload: dict, path: str | Path) -> Path:
-    """Write *payload* as pretty-printed JSON, creating parent folders."""
+# ---------------------------------------------------------------------------
+# JSON persistence helpers
+# ---------------------------------------------------------------------------
+
+def save_json(payload: dict, path: Path) -> Path:
+    """
+    Serialise *payload* to a JSON file at *path*, creating parent dirs.
+
+    Args:
+        payload: Dictionary to serialise.
+        path:    Destination file path (will be created / overwritten).
+
+    Returns:
+        The resolved Path of the saved file.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2, default=str)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, default=str)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    logger.debug("Saved JSON to %s (%d keys)", path, len(payload))
     return path
 
 
-def load_json(path: str | Path) -> dict:
-    """Read a JSON file written by save_json()."""
+def load_json(path: Path) -> dict:
+    """
+    Load and return JSON from *path*.
+
+    Args:
+        path: File path to read.
+
+    Returns:
+        Parsed dict.
+
+    Raises:
+        FileNotFoundError: If *path* does not exist.
+        json.JSONDecodeError: If the file is not valid JSON.
+    """
     path = Path(path)
     if not path.exists():
-        raise FileNotFoundError(f"No JSON file at {path}")
-    with open(path, encoding="utf-8") as fh:
+        raise FileNotFoundError(f"JSON file not found: {path}")
+    with path.open("r", encoding="utf-8") as fh:
         return json.load(fh)

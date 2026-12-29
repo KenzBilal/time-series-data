@@ -1,179 +1,407 @@
 """
-Module 2 - DATA PREPROCESSING
-=============================
-Cleans the raw OHLCV data and prepares the exact two-column dataset that
-Facebook Prophet requires:
+Module 2 — DATA PREPROCESSING for Keras LSTM
+=============================================
+Objective 2: Clean, organise, and transform raw OHLCV data into sequences
+suitable for training a Long Short-Term Memory neural network.
 
-    ds  = trading date      (Prophet's mandatory time column name)
-    y   = closing price     (Prophet's mandatory target column name)
+--- Pipeline Overview ---
 
-Why clean at all? Real market data contains defects: duplicated rows from
-API retries, missing values on halted trading days, and occasionally
-zero/negative prices from bad ticks. Prophet cannot tolerate NaN in `y`,
-and duplicates would bias the model - so every defect is removed HERE and
-counted in a report, never silently ignored.
+Raw OHLCV DataFrame
+        ↓
+1. clean_ohlcv()
+   • Remove duplicate dates
+   • Drop rows where Close is NaN or ≤ 0
+   • Sort chronologically (oldest first)
+        ↓
+2. chronological_split()
+   • 80% train / 20% test split by row index (NEVER random)
+   • Train = older data; Test = more recent unseen data
+        ↓
+3. MinMaxScaler.fit(train_close)
+   • Scaler fitted ONLY on training prices (no peeking at test data)
+   • Scales Close prices to [0, 1]
+        ↓
+4. create_sequences(scaled_data, lookback=60)
+   • For each position i: X[i] = scaled[i : i+60], y[i] = scaled[i+60]
+   • X shape: (N, 60, 1)   — N samples × 60 time steps × 1 feature
+   • y shape: (N,)
+        ↓
+5. save_processed() / save_scaler()
+   • Processed CSV  → data/processed/{ticker}.csv
+   • Scaler pickle  → models/{ticker}_scaler.pkl
 
-Pipeline role:  data/raw/<TICKER>.csv  ->  clean + validate  ->  data/processed/
+--- Why MinMaxScaler instead of StandardScaler? ---
+MinMaxScaler maps values to [0, 1], which aligns with the output range of
+the LSTM's sigmoid activation and prevents large-magnitude gradients.
+StandardScaler (mean=0, std=1) can produce values outside [-1, 1], which
+may slow convergence.
 
-Inputs : raw CSV (Date, Open, High, Low, Close, Adj Close, Volume)
-Outputs: data/processed/<TICKER>.csv           (clean OHLCV)
-         data/processed/<TICKER>_prophet.csv   (ds, y)  <- used by forecasting
-         a cleaning report dict (rows in/out, defects removed)
+--- Why Chronological Split? ---
+Stock prices are a time series. Using random split would allow training on
+data from 2026 to predict data from 2023 — an impossible real-world task
+that produces unrealistically good metrics (temporal leakage).
+
+--- Why Sliding Windows of 60 Days? ---
+60 trading sessions ≈ 3 calendar months. This gives the LSTM enough
+historical context to capture short-term trends, momentum, and volatility
+patterns without being so long that it slows training excessively.
+
+--- Viva Questions ---
+Q: What is data leakage and how does this module prevent it?
+A: Data leakage occurs when information from the future influences model
+   training, producing overly optimistic metrics. This module prevents it by:
+   (1) Fitting the MinMaxScaler ONLY on training data.
+   (2) Using chronological (not random) train-test split.
+
+Q: What shape does the LSTM expect as input?
+A: (batch_size, timesteps, features) = (batch_size, 60, 1)
+   Keras 3D input: batch × time steps × features.
 """
 import logging
+import os
 from pathlib import Path
 
+import joblib
+import numpy as np
 import pandas as pd
+from sklearn.preprocessing import MinMaxScaler
 
 import config
-from src.data_collection import load_raw
+from src import instruments
 from src.utils import ensure_dirs, validate_ticker
 
 logger = logging.getLogger(__name__)
 
 
+# ---------------------------------------------------------------------------
+# Custom exception
+# ---------------------------------------------------------------------------
+
 class PreprocessingError(ValueError):
-    """Raised when a dataset cannot be cleaned into a valid modelling set."""
+    """Raised when data cannot be cleaned into a usable training set."""
 
 
-def detect_missing(df: pd.DataFrame) -> dict[str, int]:
-    """Count missing values per column, e.g. {'Close': 2, 'Volume': 0}."""
-    return {col: int(df[col].isna().sum()) for col in df.columns}
-
+# ---------------------------------------------------------------------------
+# Step 1 — Clean raw OHLCV
+# ---------------------------------------------------------------------------
 
 def clean_ohlcv(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Return (clean_df, report). The clean frame is guaranteed to be:
-
-    - free of duplicate rows
-    - chronologically sorted (oldest first)
-    - free of rows with a missing or non-positive Close price
-      (a stock price of 0 or less is a data error, never a real trade)
-    - Date column converted to datetime
     """
-    report: dict = {"rows_in": len(df)}
+    Clean a raw OHLCV DataFrame.
+
+    Operations (in order):
+        1. Ensure 'Date' column is datetime.
+        2. Sort by Date (chronological).
+        3. Drop duplicate dates (keep last).
+        4. Drop rows with NaN or zero/negative Close.
+        5. Reset integer index.
+
+    Args:
+        df: Raw DataFrame with at least ['Date', 'Close'] columns.
+
+    Returns:
+        Tuple of (cleaned_df, report_dict) where report_dict contains:
+            input_rows, output_rows, dropped_dups, dropped_invalid
+    """
+    n_in = len(df)
+
     work = df.copy()
-
-    # 1. Date -> real datetime so Prophet and pandas can order time.
     work["Date"] = pd.to_datetime(work["Date"])
-
-    # 2. Exact duplicate rows (API retries can repeat a day).
-    before = len(work)
-    work.drop_duplicates(inplace=True)
-    report["duplicates_removed"] = before - len(work)
-
-    # 3. Chronological order - time series must never be shuffled.
     work.sort_values("Date", inplace=True)
 
-    # 4. Rows whose Close is missing cannot be modelled or charted.
-    missing_close = work["Close"].isna()
-    report["missing_close_dropped"] = int(missing_close.sum())
-    work = work[~missing_close]
-
-    # 5. Non-positive prices are invalid market data.
-    invalid = work["Close"] <= 0
-    report["invalid_price_dropped"] = int(invalid.sum())
-    work = work[~invalid]
-
-    # 6. Collapse any duplicate DATES (same day twice -> keep the last).
-    before = len(work)
+    # Remove duplicate dates
+    n_before_dup = len(work)
     work.drop_duplicates(subset=["Date"], keep="last", inplace=True)
-    report["duplicate_dates_removed"] = before - len(work)
+    dropped_dups = n_before_dup - len(work)
+
+    # Remove invalid Close values
+    n_before_inv = len(work)
+    work = work.dropna(subset=["Close"])
+    work = work[work["Close"] > 0]
+    dropped_invalid = n_before_inv - len(work)
 
     work.reset_index(drop=True, inplace=True)
-    report["rows_out"] = len(work)
-    report["missing_by_column"] = detect_missing(work)
+
+    report = {
+        "input_rows":    n_in,
+        "output_rows":   len(work),
+        "dropped_dups":  dropped_dups,
+        "dropped_invalid": dropped_invalid,
+    }
+    logger.info(
+        "clean_ohlcv: %d → %d rows (dups=%d, invalid=%d)",
+        n_in, len(work), dropped_dups, dropped_invalid,
+    )
     return work, report
 
 
-def validate_dataset(df: pd.DataFrame, min_records: int = config.MIN_RECORDS) -> None:
-    """Refuse to model a series that is too short or lacks a price column."""
-    if "Close" not in df.columns:
-        raise PreprocessingError("Dataset has no 'Close' column.")
-    if len(df) < min_records:
+# ---------------------------------------------------------------------------
+# Step 2 — Validate dataset size
+# ---------------------------------------------------------------------------
+
+def validate_dataset(
+    df: pd.DataFrame,
+    min_records: int = config.MIN_RECORDS,
+) -> None:
+    """
+    Ensure the dataset has enough rows to create at least one LSTM sequence.
+
+    Args:
+        df:          Cleaned DataFrame.
+        min_records: Minimum acceptable row count.
+
+    Raises:
+        PreprocessingError: If the dataset is too short.
+    """
+    needed = max(min_records, config.LSTM_LOOKBACK + 1)
+    if len(df) < needed:
         raise PreprocessingError(
-            f"Dataset too short to model: {len(df)} rows < {min_records} required. "
-            "Download a longer history before forecasting."
+            f"Only {len(df)} rows after cleaning — need at least {needed} "
+            f"(lookback={config.LSTM_LOOKBACK} + 1 target). "
+            "Collect more data first."
         )
 
 
-def to_prophet(df: pd.DataFrame) -> pd.DataFrame:
-    """Build the (ds, y) frame Prophet demands: ds=date, y=close price."""
-    out = pd.DataFrame({
-        "ds": pd.to_datetime(df["Date"]),
-        "y": df["Close"].astype(float),
-    })
-    return out.sort_values("ds").reset_index(drop=True)
+# ---------------------------------------------------------------------------
+# Step 3 — Chronological train/test split
+# ---------------------------------------------------------------------------
 
+def chronological_split(
+    df: pd.DataFrame,
+    train_ratio: float = config.TRAIN_RATIO,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Split *df* into training and test sets by row index (never shuffle).
+
+    Args:
+        df:          Sorted DataFrame.
+        train_ratio: Fraction of rows assigned to training (default 0.8).
+
+    Returns:
+        (train_df, test_df) — both with reset indexes.
+
+    Why NOT random split?
+        We must never use future data to train on. Chronological split
+        ensures the model only learns from the past to predict the future.
+    """
+    n_train = int(len(df) * train_ratio)
+    train = df.iloc[:n_train].reset_index(drop=True)
+    test  = df.iloc[n_train:].reset_index(drop=True)
+    logger.info(
+        "Chronological split: %d train / %d test (ratio=%.0f%%)",
+        len(train), len(test), train_ratio * 100,
+    )
+    return train, test
+
+
+# ---------------------------------------------------------------------------
+# Step 4 — Sliding window sequence creation
+# ---------------------------------------------------------------------------
+
+def create_sequences(
+    scaled_data: np.ndarray,
+    lookback: int = config.LSTM_LOOKBACK,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Generate (X, y) sliding window pairs from a 1-D scaled array.
+
+    For each valid position i:
+        X[i] = scaled_data[i : i + lookback]   (shape: lookback × 1)
+        y[i] = scaled_data[i + lookback]        (next-step target)
+
+    Args:
+        scaled_data: 1-D numpy array of scaled Close prices.
+        lookback:    Window length (default 60 trading sessions).
+
+    Returns:
+        X: np.ndarray of shape (N, lookback, 1)
+        y: np.ndarray of shape (N,)
+
+    Raises:
+        PreprocessingError: If scaled_data is too short.
+    """
+    if len(scaled_data) <= lookback:
+        raise PreprocessingError(
+            f"Scaled data has {len(scaled_data)} points — need > {lookback} "
+            "to create at least one sequence."
+        )
+
+    X_list, y_list = [], []
+    for i in range(len(scaled_data) - lookback):
+        X_list.append(scaled_data[i : i + lookback])
+        y_list.append(scaled_data[i + lookback])
+
+    X = np.array(X_list, dtype=np.float32)  # (N, lookback)
+    y = np.array(y_list, dtype=np.float32)  # (N,)
+    X = X.reshape(X.shape[0], X.shape[1], 1) # (N, lookback, 1) — LSTM 3D input
+
+    logger.info("Created %d sequences (lookback=%d)", len(X), lookback)
+    return X, y
+
+
+# ---------------------------------------------------------------------------
+# Main pipeline — prepare everything for LSTM
+# ---------------------------------------------------------------------------
+
+def prepare_lstm_data(
+    df: pd.DataFrame,
+    lookback: int = config.LSTM_LOOKBACK,
+    train_ratio: float = config.TRAIN_RATIO,
+) -> dict:
+    """
+    Full preprocessing pipeline: clean → split → scale → sequence.
+
+    Args:
+        df:          Raw or cleaned OHLCV DataFrame.
+        lookback:    Sliding window size.
+        train_ratio: Fraction of data for training.
+
+    Returns:
+        dict with keys:
+            X_train, y_train — training sequences
+            X_test,  y_test  — test sequences
+            scaler           — fitted MinMaxScaler
+            train_df         — training DataFrame slice
+            test_df          — test DataFrame slice
+            n_train, n_test  — sequence counts
+    """
+    clean, _ = clean_ohlcv(df)
+    validate_dataset(clean)
+
+    train_df, test_df = chronological_split(clean, train_ratio)
+
+    # Fit scaler on training Close prices ONLY — prevents data leakage
+    scaler = MinMaxScaler(feature_range=(0, 1))
+    train_close = train_df["Close"].values.reshape(-1, 1)
+    scaler.fit(train_close)
+
+    # Scale both sets using the training-fitted scaler
+    scaled_train = scaler.transform(train_close).flatten()
+    scaled_test  = scaler.transform(
+        test_df["Close"].values.reshape(-1, 1)
+    ).flatten()
+
+    # For test sequences we need the last `lookback` training points as seed
+    scaled_full_for_test = np.concatenate([
+        scaled_train[-lookback:],
+        scaled_test,
+    ])
+
+    X_train, y_train = create_sequences(scaled_train, lookback)
+    X_test,  y_test  = create_sequences(scaled_full_for_test, lookback)
+
+    logger.info(
+        "prepare_lstm_data: X_train=%s  X_test=%s",
+        X_train.shape, X_test.shape,
+    )
+
+    return {
+        "X_train":  X_train,
+        "y_train":  y_train,
+        "X_test":   X_test,
+        "y_test":   y_test,
+        "scaler":   scaler,
+        "train_df": train_df,
+        "test_df":  test_df,
+        "n_train":  len(X_train),
+        "n_test":   len(X_test),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Persistence helpers
+# ---------------------------------------------------------------------------
 
 def save_processed(df: pd.DataFrame, ticker: str) -> Path:
-    """Save the cleaned OHLCV frame to data/processed/<TICKER>.csv."""
-    ticker = validate_ticker(ticker)
+    """Save cleaned DataFrame to data/processed/{ticker}.csv."""
     ensure_dirs()
     path = config.DATA_PROCESSED_DIR / f"{ticker}.csv"
     df.to_csv(path, index=False)
+    logger.info("Saved %d processed rows for %s → %s", len(df), ticker, path)
     return path
 
 
-def save_prophet(df: pd.DataFrame, ticker: str) -> Path:
-    """Save the Prophet-format (ds, y) frame."""
-    ticker = validate_ticker(ticker)
-    ensure_dirs()
-    path = config.DATA_PROCESSED_DIR / f"{ticker}_prophet.csv"
-    df.to_csv(path, index=False)
-    return path
-
-
-def load_prophet(ticker: str) -> pd.DataFrame:
-    """Load a saved (ds, y) dataset, parsing dates back to datetime."""
-    ticker = validate_ticker(ticker)
-    path = config.DATA_PROCESSED_DIR / f"{ticker}_prophet.csv"
+def load_processed(ticker: str) -> pd.DataFrame:
+    """Load processed CSV for *ticker*. Raises FileNotFoundError if absent."""
+    path = config.DATA_PROCESSED_DIR / f"{ticker}.csv"
     if not path.exists():
         raise FileNotFoundError(
-            f"No processed Prophet data for {ticker} ({path}). "
+            f"No processed data found for '{ticker}' at {path}. "
             "Run preprocessing first."
         )
-    return pd.read_csv(path, parse_dates=["ds"])
+    return pd.read_csv(path, parse_dates=["Date"])
 
 
-def preprocess_stock(ticker: str, min_records: int = config.MIN_RECORDS) -> dict:
-    """Full Objective-2 pipeline for one stock.
+def save_scaler(scaler: MinMaxScaler, ticker: str) -> Path:
+    """Atomically persist fitted MinMaxScaler to models/{ticker}_scaler.pkl."""
+    ensure_dirs()
+    path = config.MODELS_DIR / f"{ticker}_scaler.pkl"
+    tmp_path = config.MODELS_DIR / f".{ticker}_scaler.tmp.pkl"
+    try:
+        joblib.dump(scaler, tmp_path)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    logger.info("Saved scaler for %s → %s", ticker, path)
+    return path
 
-    Reads the raw CSV, cleans it, validates it, writes BOTH processed CSVs
-    and returns a dictionary report for logs / the web dashboard.
+
+def load_scaler(ticker: str) -> MinMaxScaler:
+    """Load and return the fitted MinMaxScaler for *ticker*."""
+    path = config.MODELS_DIR / f"{ticker}_scaler.pkl"
+    if not path.exists() or path.stat().st_size == 0:
+        raise FileNotFoundError(
+            f"No valid scaler found for '{ticker}' at {path}. Train the model first."
+        )
+    return joblib.load(path)
+
+
+# ---------------------------------------------------------------------------
+# Convenience wrapper for single-stock preprocessing
+# ---------------------------------------------------------------------------
+
+def preprocess_stock(ticker: str) -> dict:
+    """
+    Load raw CSV for *ticker*, clean it, save processed CSV.
+
+    Args:
+        ticker: e.g. 'RELIANCE'.
+
+    Returns:
+        Preprocessing report dict.
 
     Raises:
-        FileNotFoundError: no raw CSV exists for the ticker.
-        PreprocessingError: cleaned data still unusable (e.g. too short).
+        FileNotFoundError: Raw data not found.
+        PreprocessingError: Data too small after cleaning.
     """
-    ticker = validate_ticker(ticker)
-    raw = load_raw(ticker)                       # FileNotFoundError if absent
+    from src.data_collection import load_raw  # lazy import to avoid circular
+    raw = load_raw(ticker)
     clean, report = clean_ohlcv(raw)
-    validate_dataset(clean, min_records=min_records)
-
-    processed_path = save_processed(clean, ticker)
-    prophet_path = save_prophet(to_prophet(clean), ticker)
-
-    report.update({
-        "ticker": ticker,
-        "processed_path": str(processed_path),
-        "prophet_path": str(prophet_path),
-    })
-    logger.info(
-        "%s: %d -> %d rows (dups=%d, missing close=%d, invalid=%d)",
-        ticker, report["rows_in"], report["rows_out"],
-        report["duplicates_removed"], report["missing_close_dropped"],
-        report["invalid_price_dropped"],
-    )
+    validate_dataset(clean)
+    save_processed(clean, ticker)
     return report
 
 
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
+
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    for tk in config.STOCKS:
+    import sys
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+    tickers = instruments.default_symbols()
+    print(f"{'TICKER':<14} {'IN':<6} {'OUT':<6} {'DUPS':<6} {'INVALID'}")
+    print("-" * 50)
+    for tk in tickers:
         try:
-            r = preprocess_stock(tk)
-            print(f"{tk:<14} {r['rows_in']:>5} -> {r['rows_out']:>5} rows | "
-                  f"dups={r['duplicates_removed']} missing_close={r['missing_close_dropped']} "
-                  f"invalid={r['invalid_price_dropped']}")
-        except Exception as exc:
-            print(f"{tk:<14} FAILED: {exc}")
+            report = preprocess_stock(tk)
+            print(
+                f"{tk:<14} {report['input_rows']:<6} {report['output_rows']:<6} "
+                f"{report['dropped_dups']:<6} {report['dropped_invalid']}"
+            )
+        except FileNotFoundError as exc:
+            print(f"{tk:<14} MISSING RAW DATA — {exc}")
+    sys.exit(0)
