@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Time Series Data — NSE Stock Forecasting using Upstox API and Keras LSTM — Academic Project">
+    <meta name="description" content="Time Series Data — NSE equity forecasting with Upstox API V3 and Keras LSTM">
     <title>{% block title %}Time Series Data{% endblock %}</title>
 
-    <!-- Google Fonts: Inter -->
+    <!-- Google Fonts: IBM Plex Sans + IBM Plex Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 
     <!-- Plotly.js -->
     <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
@@ -21,74 +21,69 @@
 </head>
 <body>
 
-<!-- ===== Navigation Bar ===== -->
 <nav class="navbar" id="navbar" role="navigation" aria-label="Main navigation">
     <div class="navbar-inner">
-
-        <!-- Brand -->
         <a href="{{ url_for('index') }}" class="navbar-brand" id="nav-brand">
-            <span class="brand-icon" aria-hidden="true">▲</span>
-            <span class="brand-text">Time Series <span class="brand-highlight">Data</span></span>
+            <svg class="brand-mark" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <path d="M2 13L6.5 8.5L10 11L15.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="15.5" cy="4.5" r="2" fill="#4cc38a"/>
+            </svg>
+            <span class="brand-text">Time Series Data</span>
         </a>
 
-        <!-- Nav links -->
         <ul class="navbar-links" role="list">
-            <li><a href="{{ url_for('index') }}" class="nav-link {% if request.endpoint == 'index' %}active{% endif %}">Home</a></li>
+            <li><a href="{{ url_for('index') }}" class="nav-link {% if request.endpoint == 'index' %}active{% endif %}">Overview</a></li>
             <li><a href="{{ url_for('dashboard') }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a></li>
         </ul>
 
-        <!-- Auth status -->
         <div class="navbar-auth" id="navbar-auth">
             {% if authenticated is defined and authenticated %}
-                <span class="auth-badge connected" id="nav-auth-badge">
-                    <span class="auth-dot"></span>Connected
+                <span class="auth-status connected" id="nav-auth-badge">
+                    <span class="status-indicator"></span>Upstox connected
                 </span>
-                <a href="{{ url_for('auth_logout') }}" class="btn btn-ghost btn-sm" id="nav-auth-action">Sign Out</a>
+                <a href="{{ url_for('auth_logout') }}" class="btn btn-secondary btn-sm" id="nav-auth-action">Sign out</a>
             {% else %}
-                <span class="auth-badge disconnected" id="nav-auth-badge">
-                    <span class="auth-dot-off"></span>Not Connected
+                <span class="auth-status disconnected" id="nav-auth-badge">
+                    <span class="status-indicator"></span>Offline
                 </span>
-                <a href="{{ url_for('auth_login') }}" class="btn btn-accent btn-sm" id="nav-auth-action">Connect Upstox</a>
+                <a href="{{ url_for('auth_login') }}" class="btn btn-primary btn-sm" id="nav-auth-action">Connect Upstox</a>
             {% endif %}
         </div>
     </div>
 </nav>
 
-<!-- ===== Main content ===== -->
 <main class="main-content" id="main-content">
     {% block content %}{% endblock %}
 </main>
 
-<!-- ===== Footer ===== -->
 <footer class="site-footer">
     <div class="footer-inner">
-        <span class="footer-text">Time Series Data · Upstox API V3 + Keras LSTM · Academic Project</span>
-        <span class="footer-disclaimer">Not financial advice. For educational use only.</span>
+        <span class="footer-text">Time Series Data · Upstox API V3 and Keras LSTM</span>
+        <span class="footer-disclaimer">Academic project · Not financial advice</span>
     </div>
 </footer>
 
-<!-- ===== Global auth sync ===== -->
 <script>
-(function(){
+(function () {
     fetch('/auth/status').then(r => r.json()).then(data => {
         const badge = document.getElementById('nav-auth-badge');
         const action = document.getElementById('nav-auth-action');
         if (!badge) return;
         if (data.authenticated) {
-            badge.className = 'auth-badge connected';
-            badge.innerHTML = '<span class="auth-dot"></span>Connected';
+            badge.className = 'auth-status connected';
+            badge.innerHTML = '<span class="status-indicator"></span>Upstox connected';
             if (action) {
-                action.textContent = 'Sign Out';
+                action.textContent = 'Sign out';
                 action.href = '/auth/logout';
-                action.className = 'btn btn-ghost btn-sm';
+                action.className = 'btn btn-secondary btn-sm';
             }
         } else {
-            badge.className = 'auth-badge disconnected';
-            badge.innerHTML = '<span class="auth-dot-off"></span>Not Connected';
+            badge.className = 'auth-status disconnected';
+            badge.innerHTML = '<span class="status-indicator"></span>Offline';
             if (action) {
                 action.textContent = 'Connect Upstox';
                 action.href = '/auth/login';
-                action.className = 'btn btn-accent btn-sm';
+                action.className = 'btn btn-primary btn-sm';
             }
         }
     }).catch(() => {});

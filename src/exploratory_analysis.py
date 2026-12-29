@@ -38,32 +38,35 @@ from src import instruments
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Shared Plotly dark theme — matches the CSS dashboard palette
+# Shared Plotly graphite theme — matches the CSS dashboard palette
 # ---------------------------------------------------------------------------
 DARK_LAYOUT = dict(
     template="plotly_dark",
-    paper_bgcolor="#0a0d14",
-    plot_bgcolor="#12161f",
-    font=dict(family="Inter, system-ui, sans-serif", color="#d1d8e0", size=13),
+    paper_bgcolor="#19191b",
+    plot_bgcolor="#19191b",
+    font=dict(family="IBM Plex Sans, system-ui, sans-serif", color="#ededed", size=12),
     xaxis=dict(
-        gridcolor="#1e2535",
-        linecolor="#1e2535",
-        tickcolor="#6c7a8d",
-        tickfont=dict(color="#6c7a8d"),
+        gridcolor="rgba(237,237,237,0.06)",
+        linecolor="rgba(237,237,237,0.12)",
+        zerolinecolor="rgba(237,237,237,0.12)",
+        tickcolor="#85858b",
+        tickfont=dict(family="IBM Plex Mono, monospace", color="#85858b", size=11),
     ),
     yaxis=dict(
-        gridcolor="#1e2535",
-        linecolor="#1e2535",
-        tickcolor="#6c7a8d",
-        tickfont=dict(color="#6c7a8d"),
+        gridcolor="rgba(237,237,237,0.06)",
+        linecolor="rgba(237,237,237,0.12)",
+        zerolinecolor="rgba(237,237,237,0.12)",
+        tickcolor="#85858b",
+        tickfont=dict(family="IBM Plex Mono, monospace", color="#85858b", size=11),
         tickprefix="₹",
     ),
     legend=dict(
-        bgcolor="rgba(18,22,31,0.8)",
-        bordercolor="#1e2535",
+        bgcolor="rgba(25,25,27,0.9)",
+        bordercolor="rgba(237,237,237,0.08)",
         borderwidth=1,
+        font=dict(family="IBM Plex Mono, monospace", color="#a1a1a6", size=11),
     ),
-    margin=dict(l=60, r=30, t=60, b=60),
+    margin=dict(l=64, r=24, t=48, b=48),
 )
 
 # ---------------------------------------------------------------------------
@@ -113,16 +116,16 @@ def closing_price_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
         y=df["Close"],
         mode="lines",
         name="Close Price",
-        line=dict(color="#00c896", width=2),
+        line=dict(color="#4cc38a", width=2),
         fill="tozeroy",
-        fillcolor="rgba(0,200,150,0.08)",
+        fillcolor="rgba(76,195,138,0.08)",
         hovertemplate="<b>%{x|%d %b %Y}</b><br>₹%{y:,.2f}<extra></extra>",
     ))
     fig.update_layout(
         **DARK_LAYOUT,
         title=dict(
-            text=f"{company} ({ticker}) — Historical Closing Price",
-            font=dict(size=15, color="#d1d8e0"),
+            text=f"{company} ({ticker}) — Historical closing price",
+            font=dict(size=13, color="#ededed"),
         ),
         xaxis_title="Date",
         yaxis_title="Close Price (₹)",
@@ -150,12 +153,12 @@ def ohlcv_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
         high=df["High"],
         low=df["Low"],
         close=df["Close"],
-        increasing_line_color="#00c896",
-        decreasing_line_color="#ff4757",
+        increasing_line_color="#4cc38a",
+        decreasing_line_color="#e5484d",
         name="OHLC",
     ), row=1, col=1)
 
-    colors = ["#00c896" if c >= o else "#ff4757"
+    colors = ["#4cc38a" if c >= o else "#e5484d"
               for c, o in zip(df["Close"], df["Open"])]
     fig.add_trace(go.Bar(
         x=df["Date"],
@@ -174,8 +177,8 @@ def ohlcv_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
         xaxis_rangeslider_visible=False,
         yaxis2=dict(
             title="Volume",
-            gridcolor="#1e2535",
-            tickfont=dict(color="#6c7a8d"),
+            gridcolor="rgba(237,237,237,0.06)",
+            tickfont=dict(family="IBM Plex Mono, monospace", color="#85858b", size=11),
             tickprefix="",
         ),
     )
@@ -195,19 +198,19 @@ def moving_averages_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
     fig.add_trace(go.Scatter(
         x=df_ma["Date"], y=df_ma["Close"],
         name="Close", mode="lines",
-        line=dict(color="rgba(209,216,224,0.4)", width=1),
+        line=dict(color="rgba(237,237,237,0.35)", width=1.2),
         hovertemplate="Close ₹%{y:,.2f}<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
         x=df_ma["Date"], y=df_ma["MA_20"],
-        name="20-Day MA", mode="lines",
-        line=dict(color="#3b82f6", width=2),
+        name="20-day MA", mode="lines",
+        line=dict(color="#4cc38a", width=1.8),
         hovertemplate="MA20 ₹%{y:,.2f}<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
         x=df_ma["Date"], y=df_ma["MA_50"],
-        name="50-Day MA", mode="lines",
-        line=dict(color="#f59e0b", width=2),
+        name="50-day MA", mode="lines",
+        line=dict(color="#a1a1a6", width=1.8, dash="dash"),
         hovertemplate="MA50 ₹%{y:,.2f}<extra></extra>",
     ))
     fig.update_layout(
@@ -234,9 +237,9 @@ def daily_returns_figure(df: pd.DataFrame, ticker: str) -> go.Figure:
     fig.add_trace(go.Histogram(
         x=returns,
         nbinsx=60,
-        marker_color="#5352ed",
-        opacity=0.8,
-        name="Daily Returns",
+        marker_color="#4cc38a",
+        opacity=0.75,
+        name="Daily returns",
         hovertemplate="Return: %{x:.2f}%<br>Count: %{y}<extra></extra>",
     ))
     fig.update_layout(**dict(
@@ -354,19 +357,19 @@ def actual_vs_predicted_figure(
     fig.add_trace(go.Scatter(
         x=test_dates, y=actual,
         name="Actual", mode="lines",
-        line=dict(color="#d1d8e0", width=2),
+        line=dict(color="#ededed", width=1.8),
         hovertemplate="Actual ₹%{y:,.2f}<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
         x=test_dates, y=predicted,
-        name="LSTM Predicted", mode="lines",
-        line=dict(color="#00c896", width=2, dash="dash"),
+        name="LSTM predicted", mode="lines",
+        line=dict(color="#4cc38a", width=2),
         hovertemplate="LSTM ₹%{y:,.2f}<extra></extra>",
     ))
     fig.add_trace(go.Scatter(
         x=test_dates, y=baseline,
-        name="Naive Baseline", mode="lines",
-        line=dict(color="#ff4757", width=1.5, dash="dot"),
+        name="Naive baseline", mode="lines",
+        line=dict(color="#85858b", width=1.5, dash="dot"),
         hovertemplate="Baseline ₹%{y:,.2f}<extra></extra>",
     ))
 
@@ -397,16 +400,16 @@ def training_loss_figure(history: dict, ticker: str) -> go.Figure:
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=epochs, y=history["loss"],
-        name="Training Loss",
+        name="Training loss",
         mode="lines",
-        line=dict(color="#3b82f6", width=2),
+        line=dict(color="#4cc38a", width=2),
     ))
     if "val_loss" in history:
         fig.add_trace(go.Scatter(
             x=epochs, y=history["val_loss"],
-            name="Validation Loss",
+            name="Validation loss",
             mode="lines",
-            line=dict(color="#f59e0b", width=2, dash="dash"),
+            line=dict(color="#a1a1a6", width=1.8, dash="dash"),
         ))
 
     layout_update = copy.deepcopy(DARK_LAYOUT)

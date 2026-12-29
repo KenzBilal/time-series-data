@@ -1,125 +1,194 @@
 {% extends "base.html" %}
-{% block title %}Time Series Data — NSE Stock Forecasting &amp; Opinion{% endblock %}
+{% block title %}Time Series Data — NSE Equity Forecasting{% endblock %}
 
 {% block content %}
 {% if error %}
-<div class="container" style="padding-top:20px;">
+<div class="container" style="padding-top: 24px;">
     <div class="alert-banner" role="alert">
         <span>{{ error }}</span>
     </div>
 </div>
 {% endif %}
 
-<!-- ===== Hero Section ===== -->
+<!-- Hero: asymmetric split with real coded workspace preview -->
 <section class="hero" id="hero">
-    <div class="hero-inner">
-        <div class="hero-tag">2,248 NSE Stocks · Keras LSTM · Upstox API V3</div>
-        <h1 class="hero-headline">
-            <span class="gradient-text">Time Series Data</span><br>Stock Analysis &amp; Forecasting
-        </h1>
-        <p class="hero-sub">
-            Search any NSE-listed stock, pull real daily OHLCV history from Upstox,
-            explore interactive charts, train a stacked Keras LSTM forecast model,
-            and get a plain-English BUY / SELL / HOLD opinion saved to local history.
-        </p>
-        <div class="hero-cta">
-            <a href="{{ url_for('dashboard') }}" class="btn btn-primary btn-lg" id="btn-hero-dashboard">
-                Open Dashboard →
-            </a>
-            {% if authenticated %}
-            <a href="{{ url_for('dashboard') }}#series" class="btn btn-outline btn-lg" id="btn-hero-connect">
-                Explore Time Series
-            </a>
-            {% else %}
-            <a href="/auth/login" class="btn btn-outline btn-lg" id="btn-hero-connect">
-                Connect Upstox
-            </a>
-            {% endif %}
+    <div class="container hero-split">
+        <div class="hero-copy">
+            <h1 class="hero-headline">
+                Forecast NSE equities with transparent LSTM benchmarks
+            </h1>
+            <p class="hero-sub">
+                Pull daily OHLCV candles from Upstox API V3 across 2,248 NSE stocks, train a stacked
+                Keras LSTM without data leakage, compare every error metric against a naive baseline,
+                and log rule-based verdicts to SQLite.
+            </p>
+            <div class="hero-cta">
+                <a href="{{ url_for('dashboard') }}" class="btn btn-primary btn-lg" id="btn-hero-dashboard">
+                    Open dashboard
+                </a>
+                {% if authenticated %}
+                <a href="{{ url_for('dashboard') }}#series" class="btn btn-secondary btn-lg" id="btn-hero-connect">
+                    Explore time series
+                </a>
+                {% else %}
+                <a href="/auth/login" class="btn btn-secondary btn-lg" id="btn-hero-connect">
+                    Connect Upstox
+                </a>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="hero-preview" aria-label="Measured evaluation snapshot">
+            <div class="preview-header">
+                <div class="preview-title">
+                    <span class="mono-sym">RELIANCE</span>
+                    <span class="muted">1-step hold-out · 248 sessions</span>
+                </div>
+                <span class="preview-tag">2022–2026</span>
+            </div>
+
+            <div class="preview-chart" aria-hidden="true">
+                <svg viewBox="0 0 420 148" fill="none" class="preview-svg">
+                    <line x1="0" y1="30" x2="420" y2="30" stroke="rgba(237,237,237,0.06)" stroke-width="1"/>
+                    <line x1="0" y1="74" x2="420" y2="74" stroke="rgba(237,237,237,0.06)" stroke-width="1"/>
+                    <line x1="0" y1="118" x2="420" y2="118" stroke="rgba(237,237,237,0.06)" stroke-width="1"/>
+                    <!-- Naive baseline -->
+                    <polyline points="8,112 52,102 96,108 140,88 184,96 228,72 272,78 316,58 360,64 412,48"
+                              stroke="#85858b" stroke-width="1.5" stroke-dasharray="4 4" fill="none"/>
+                    <!-- LSTM trace -->
+                    <polyline points="8,108 52,96 96,100 140,82 184,86 228,66 272,70 316,52 360,54 412,40"
+                              stroke="#4cc38a" stroke-width="2" fill="none" stroke-linejoin="round"/>
+                    <circle cx="412" cy="40" r="3.5" fill="#4cc38a"/>
+                </svg>
+                <div class="preview-legend">
+                    <span><i class="leg-dot leg-lstm"></i>LSTM</span>
+                    <span><i class="leg-dot leg-base"></i>Naive baseline</span>
+                </div>
+            </div>
+
+            <div class="preview-metrics">
+                <div class="pm-cell">
+                    <span class="pm-label">LSTM MAE</span>
+                    <span class="pm-value">₹23.59</span>
+                    <span class="pm-sub">vs ₹14.77 baseline</span>
+                </div>
+                <div class="pm-cell">
+                    <span class="pm-label">LSTM RMSE</span>
+                    <span class="pm-value">₹30.15</span>
+                    <span class="pm-sub">vs ₹20.78 baseline</span>
+                </div>
+                <div class="pm-cell">
+                    <span class="pm-label">LSTM MAPE</span>
+                    <span class="pm-value">1.78%</span>
+                    <span class="pm-sub">vs 1.11% baseline</span>
+                </div>
+            </div>
+
+            <table class="preview-table">
+                <thead>
+                    <tr><th>Symbol</th><th class="num">MAE</th><th class="num">RMSE</th><th class="num">MAPE</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td class="mono-sym">HDFCBANK</td><td class="num">₹17.22</td><td class="num">₹22.44</td><td class="num">2.19%</td></tr>
+                    <tr><td class="mono-sym">ICICIBANK</td><td class="num">₹50.76</td><td class="num">₹66.32</td><td class="num">3.52%</td></tr>
+                    <tr><td class="mono-sym">INFY</td><td class="num">₹82.96</td><td class="num">₹98.06</td><td class="num">7.34%</td></tr>
+                    <tr><td class="mono-sym">TCS</td><td class="num">₹369.38</td><td class="num">₹404.67</td><td class="num">15.91%</td></tr>
+                </tbody>
+            </table>
         </div>
     </div>
-    <div class="hero-grid" aria-hidden="true"></div>
 </section>
 
-<!-- ===== Stock Cards Grid ===== -->
+<!-- Featured stocks -->
 <section class="section" id="stocks-section">
     <div class="container">
         <div class="section-header">
-            <h2 class="section-title">Featured NSE Stocks</h2>
-            <p class="section-sub">Click any card to open its dashboard, or search all 2,248 NSE equities inside</p>
+            <h2 class="section-title">Featured NSE equities</h2>
+            <p class="section-sub">Open a pre-trained instrument or search all 2,248 listed stocks in the dashboard</p>
         </div>
         <div class="stock-grid" id="stock-grid">
-            {% set stock_colors = ['#00c896', '#3b82f6', '#f59e0b', '#a78bfa', '#fb923c'] %}
             {% for stock in stocks %}
             <a href="{{ url_for('dashboard', ticker=stock.ticker) }}"
                class="stock-card" id="card-{{ stock.ticker | replace('.', '-') }}"
-               aria-label="View analysis for {{ stock.company }}">
-                <div class="stock-card-ticker" style="color: {{ stock_colors[loop.index0 % (stock_colors | length)] }}">
-                    {{ stock.ticker }}
+               aria-label="Open analysis for {{ stock.company }}">
+                <div class="stock-card-top">
+                    <span class="stock-card-ticker">{{ stock.ticker }}</span>
+                    <svg class="stock-card-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>
+                    </svg>
                 </div>
                 <div class="stock-card-company">{{ stock.company }}</div>
-                <div class="stock-card-exchange">NSE · Equity</div>
-                <div class="stock-card-arrow">→</div>
+                <div class="stock-card-exchange">NSE equity</div>
             </a>
             {% endfor %}
         </div>
     </div>
 </section>
 
-<!-- ===== Pipeline Steps ===== -->
+<!-- Pipeline -->
 <section class="section bg-alt" id="pipeline-section">
     <div class="container">
         <div class="section-header">
-            <h2 class="section-title">How It Works</h2>
-            <p class="section-sub">From raw Upstox candles to interactive forecasts and saved opinions</p>
+            <h2 class="section-title">Pipeline</h2>
+            <p class="section-sub">Five deterministic stages from raw IST candles to persisted verdicts</p>
         </div>
         <div class="pipeline" id="pipeline">
             <div class="pipeline-step" id="step-1">
-                <div class="step-num">01</div>
-                <div class="step-icon">📡</div>
-                <h3 class="step-title">Data Collection</h3>
+                <div class="step-meta">
+                    <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+                    <span class="step-num">01</span>
+                </div>
+                <h3 class="step-title">Data collection</h3>
                 <p class="step-desc">
-                    Authenticated Upstox API V3 calls fetch daily OHLCV candles for any
-                    of 2,248 NSE equities with proper IST dates and chunked history.
+                    Upstox API V3 fetches daily OHLCV candles in 5-year chunks with Asia/Kolkata timezone normalization.
                 </p>
                 <div class="step-tag">Upstox V3 · OAuth 2.0</div>
             </div>
+
             <div class="pipeline-step" id="step-2">
-                <div class="step-num">02</div>
-                <div class="step-icon">🔧</div>
+                <div class="step-meta">
+                    <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
+                    <span class="step-num">02</span>
+                </div>
                 <h3 class="step-title">Preprocessing</h3>
                 <p class="step-desc">
-                    Duplicate removal, chronological sorting, leakage-free MinMaxScaler
-                    (fit on train split only), and 60-day sliding windows for LSTM.
+                    Chronological 80/20 split without shuffling. MinMaxScaler fits on training data only before 60-day windowing.
                 </p>
                 <div class="step-tag">Pandas · Scikit-learn</div>
             </div>
+
             <div class="pipeline-step" id="step-3">
-                <div class="step-num">03</div>
-                <div class="step-icon">📊</div>
-                <h3 class="step-title">Exploratory Analysis</h3>
+                <div class="step-meta">
+                    <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+                    <span class="step-num">03</span>
+                </div>
+                <h3 class="step-title">Exploratory charts</h3>
                 <p class="step-desc">
-                    Interactive Close, Candlestick/Volume, 20/50-day moving averages,
-                    daily returns distribution, and evaluation curve comparisons.
+                    Interactive close history, candlestick with volume, 20/50-day moving averages, returns distribution, and loss curves.
                 </p>
                 <div class="step-tag">Plotly.js</div>
             </div>
+
             <div class="pipeline-step" id="step-4">
-                <div class="step-num">04</div>
-                <div class="step-icon">🧠</div>
-                <h3 class="step-title">LSTM Forecasting</h3>
+                <div class="step-meta">
+                    <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 1v3"/><path d="M15 1v3"/><path d="M9 20v3"/><path d="M15 20v3"/></svg>
+                    <span class="step-num">04</span>
+                </div>
+                <h3 class="step-title">LSTM forecasting</h3>
                 <p class="step-desc">
-                    Two-layer Keras LSTM (64 → 32 units) with Dropout and EarlyStopping.
-                    Recursive multi-step forecasts for 7, 30, or 60 trading sessions.
+                    Two-layer Keras LSTM (64 then 32 units) with Dropout and EarlyStopping for 7, 30, or 60 session forecasts.
                 </p>
                 <div class="step-tag">TensorFlow · Keras</div>
             </div>
+
             <div class="pipeline-step" id="step-5">
-                <div class="step-num">05</div>
-                <div class="step-icon">🎯</div>
-                <h3 class="step-title">Opinion &amp; History</h3>
+                <div class="step-meta">
+                    <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    <span class="step-num">05</span>
+                </div>
+                <h3 class="step-title">Opinion ledger</h3>
                 <p class="step-desc">
-                    Weighted score over MA20/MA50, RSI-14, MACD, and optional LSTM
-                    projection produces a BUY / SELL / HOLD verdict saved to SQLite.
+                    Weighted score over MA20/MA50, RSI-14, MACD, and optional LSTM projection saved automatically to SQLite.
                 </p>
                 <div class="step-tag">Flask · SQLite</div>
             </div>
@@ -127,23 +196,21 @@
     </div>
 </section>
 
-<!-- ===== Tech Stack ===== -->
+<!-- Tech stack -->
 <section class="section" id="tech-section">
-    <div class="container">
-        <div class="section-header">
-            <h2 class="section-title">Technology Stack</h2>
-        </div>
-        <div class="tech-grid">
-            <div class="tech-badge">Python 3.12</div>
-            <div class="tech-badge">TensorFlow / Keras</div>
-            <div class="tech-badge">Upstox API V3</div>
-            <div class="tech-badge">Flask</div>
-            <div class="tech-badge">SQLite</div>
-            <div class="tech-badge">Pandas</div>
-            <div class="tech-badge">NumPy</div>
-            <div class="tech-badge">Scikit-learn</div>
-            <div class="tech-badge">Plotly</div>
-            <div class="tech-badge">OAuth 2.0</div>
+    <div class="container tech-row">
+        <span class="tech-label">Stack</span>
+        <div class="tech-list">
+            <span class="tech-item">Python 3.12</span>
+            <span class="tech-item">TensorFlow / Keras</span>
+            <span class="tech-item">Upstox API V3</span>
+            <span class="tech-item">Flask</span>
+            <span class="tech-item">SQLite WAL</span>
+            <span class="tech-item">Pandas</span>
+            <span class="tech-item">NumPy</span>
+            <span class="tech-item">Scikit-learn</span>
+            <span class="tech-item">Plotly.js</span>
+            <span class="tech-item">OAuth 2.0</span>
         </div>
     </div>
 </section>

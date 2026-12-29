@@ -5,116 +5,126 @@
 <div class="dash-container">
 <div class="dash">
 
-    <!-- ── Instrument search + live status ── -->
+    <!-- Instrument search + live status -->
     <header class="dash-head">
+        <div class="instrument-meta">
+            <div class="current-instrument">
+                <h1 id="current-symbol">{{ selected_ticker }}</h1>
+                <span id="current-name">{{ selected_name }}</span>
+            </div>
+            <div class="status-pills" aria-live="polite">
+                <span class="pill pill-muted" id="pill-data">Data: —</span>
+                <span class="pill pill-muted" id="pill-model">Model: —</span>
+            </div>
+        </div>
+
         <div class="search-wrap">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
             <input type="text" id="symbol-search" class="search-input"
-                   placeholder="Search 2,248 NSE stocks… (e.g. RELIANCE, INFY, TCS)"
+                   placeholder="Search NSE symbol or company"
                    autocomplete="off" spellcheck="false"
-                   aria-label="Search stocks" aria-expanded="false" aria-autocomplete="list">
+                   aria-label="Search NSE stocks" aria-expanded="false" aria-autocomplete="list">
+            <kbd class="keycap" aria-hidden="true">/</kbd>
             <ul id="search-results" class="search-results" role="listbox" hidden></ul>
-        </div>
-        <div class="current-instrument">
-            <span id="current-symbol">{{ selected_ticker }}</span>
-            <span id="current-name">{{ selected_name }}</span>
-        </div>
-        <div class="status-pills" aria-live="polite">
-            <span class="pill pill-muted" id="pill-data">Data: —</span>
-            <span class="pill pill-muted" id="pill-model">Model: —</span>
         </div>
     </header>
 
-    <!-- ── Quick stock chips ── -->
-    <div class="quick-chips" aria-label="Featured stocks">
-        <span class="muted">Quick pick:</span>
-        {% for s in stocks[:6] %}
-        <button type="button" class="chip-btn {% if s.ticker == selected_ticker %}active{% endif %}"
-                data-symbol="{{ s.ticker }}" data-name="{{ s.company }}">{{ s.ticker }}</button>
-        {% endfor %}
-    </div>
+    <!-- Quick stock selector -->
+    <div class="toolbar-row">
+        <div class="quick-chips" aria-label="Featured stocks">
+            {% for s in stocks[:6] %}
+            <button type="button" class="chip-btn {% if s.ticker == selected_ticker %}active{% endif %}"
+                    data-symbol="{{ s.ticker }}" data-name="{{ s.company }}">{{ s.ticker }}</button>
+            {% endfor %}
+        </div>
 
-    <!-- ── Tabs ── -->
-    <nav class="tabs" role="tablist">
-        <button class="tab-btn active" data-tab="opinion" role="tab" id="tab-opinion-btn">Opinion</button>
-        <button class="tab-btn"        data-tab="series"  role="tab" id="tab-series-btn">Time Series</button>
-        <button class="tab-btn"        data-tab="history" role="tab" id="tab-history-btn">History <span class="tab-count" id="history-count">0</span></button>
-    </nav>
+        <nav class="tabs" role="tablist">
+            <button class="tab-btn active" data-tab="opinion" role="tab" id="tab-opinion-btn">Opinion</button>
+            <button class="tab-btn"        data-tab="series"  role="tab" id="tab-series-btn">Time series</button>
+            <button class="tab-btn"        data-tab="history" role="tab" id="tab-history-btn">History <span class="tab-count" id="history-count">0</span></button>
+        </nav>
+    </div>
 
     <div class="alert-banner" id="alert-banner" role="alert" style="display:none">
         <span id="alert-text"></span>
-        <button class="alert-close" id="alert-close" type="button" aria-label="Close">✕</button>
+        <button class="alert-close" id="alert-close" type="button" aria-label="Dismiss notification">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
     </div>
 
-    <!-- ══════════════ OPINION ══════════════ -->
+    <!-- OPINION -->
     <section class="tab-panel active" id="panel-opinion" role="tabpanel">
-
         <div class="panel actions-bar">
-            <div>
-                <div class="panel-title">Trading Opinion</div>
-                <div class="muted">Weighted multi-signal score over trend, price, RSI-14, MACD and optional LSTM forecast.</div>
+            <div class="actions-copy">
+                <div class="panel-title">Trading opinion</div>
+                <div class="muted">Weighted score across trend, price, RSI-14, MACD, and optional LSTM forecast</div>
             </div>
-            <label class="chk"><input type="checkbox" id="use-forecast"> include LSTM forecast</label>
+            <label class="chk"><input type="checkbox" id="use-forecast"><span>Include LSTM forecast</span></label>
             <button class="btn btn-primary" id="btn-analyze" type="button">Analyze</button>
         </div>
 
-        <!-- empty -->
         <div class="panel empty" id="opinion-empty">
-            <div class="placeholder-icon">🎯</div>
-            <p>Pick a stock and press <strong>Analyze</strong> for a BUY / SELL / HOLD verdict. Missing data is fetched automatically.</p>
+            <svg class="empty-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+            </svg>
+            <p class="empty-title">No opinion computed yet</p>
+            <p class="muted">Select an instrument and press Analyze to score its technical setup. Missing data downloads automatically.</p>
         </div>
 
-        <!-- result -->
-        <div id="opinion-card" style="display:none">
+        <div id="opinion-card" class="opinion-stack" style="display:none">
             <div class="panel verdict-panel">
                 <div class="verdict-block">
                     <span class="verdict-badge" id="verdict-badge">—</span>
                     <div class="conf-wrap">
                         <div class="conf-track"><div class="conf-fill" id="confidence-bar"></div></div>
-                        <div class="conf-label"><span id="confidence-pct">0</span>% confidence · score <span id="opinion-score">0</span></div>
+                        <div class="conf-label"><span id="confidence-pct">0</span>% confidence · score <span id="opinion-score">0.00</span></div>
                     </div>
                 </div>
                 <div class="verdict-meta">
                     <div id="opinion-summary" class="summary-text">—</div>
-                    <div class="muted" id="opinion-stored">—</div>
+                    <div class="muted mono-meta" id="opinion-stored">—</div>
                 </div>
             </div>
 
             <div class="two-col">
                 <div class="panel">
-                    <div class="panel-header"><h2 class="panel-title">Rationale</h2></div>
+                    <div class="panel-head-inline"><h2 class="panel-title">Rationale</h2></div>
                     <ul class="rationale" id="rationale-list"></ul>
                 </div>
 
-                <div class="panel">
+                <div class="panel panel-flush">
                     <div class="panel-header"><h2 class="panel-title">Indicators</h2></div>
                     <table class="data-table">
-                        <thead><tr><th>Indicator</th><th>Value</th></tr></thead>
+                        <thead><tr><th>Indicator</th><th class="num">Value</th></tr></thead>
                         <tbody id="indicators-tbody"></tbody>
                     </table>
                 </div>
             </div>
 
-            <div class="panel">
-                <div class="panel-header"><h2 class="panel-title">Signal Breakdown</h2></div>
-                <table class="data-table">
-                    <thead><tr><th>Signal</th><th>Value</th><th>Effect</th><th>Note</th></tr></thead>
-                    <tbody id="signals-tbody"></tbody>
-                </table>
+            <div class="panel panel-flush">
+                <div class="panel-header"><h2 class="panel-title">Signal breakdown</h2></div>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead><tr><th>Signal</th><th class="num">Value</th><th>Effect</th><th>Note</th></tr></thead>
+                        <tbody id="signals-tbody"></tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </section>
 
-    <!-- ══════════════ TIME SERIES ══════════════ -->
+    <!-- TIME SERIES -->
     <section class="tab-panel" id="panel-series" role="tabpanel">
-
         <div class="panel actions-bar">
-            <div>
-                <div class="panel-title">Time Series Analysis</div>
-                <div class="muted">Step 1: Collect data · Step 2: Train LSTM · Step 3: Forecast future sessions.</div>
+            <div class="actions-copy">
+                <div class="panel-title">Time series pipeline</div>
+                <div class="muted">Collect candles, train the LSTM model, then project future trading sessions</div>
             </div>
             <div class="btn-row">
-                <button class="btn btn-outline" id="btn-collect" type="button">1. Collect Data</button>
-                <button class="btn btn-outline" id="btn-train" type="button">2. Train LSTM</button>
+                <button class="btn btn-secondary" id="btn-collect" type="button">1. Collect data</button>
+                <button class="btn btn-secondary" id="btn-train" type="button">2. Train LSTM</button>
                 <select id="horizon-select" class="form-select horizon-select" aria-label="Forecast horizon">
                     {% for h in horizons %}
                     <option value="{{ h }}" {% if h == 30 %}selected{% endif %}>{{ h }} days</option>
@@ -125,65 +135,81 @@
         </div>
 
         <div class="cards-row">
-            <div class="metric-card"><div class="metric-label">Last Close</div>
-                <div class="metric-value" id="val-last-close">—</div><div class="metric-sub" id="sub-last-date">—</div></div>
-            <div class="metric-card"><div class="metric-label">Forecast Price</div>
-                <div class="metric-value" id="val-forecast-price">—</div><div class="metric-sub" id="sub-forecast-horizon">—</div></div>
-            <div class="metric-card"><div class="metric-label">Expected Change</div>
-                <div class="metric-value" id="val-change">—</div><div class="metric-sub" id="sub-direction">—</div></div>
-            <div class="metric-card"><div class="metric-label">Model MAPE</div>
-                <div class="metric-value" id="val-mape">—</div><div class="metric-sub" id="sub-mape">vs naive baseline</div></div>
+            <div class="metric-card">
+                <div class="metric-label">Last close</div>
+                <div class="metric-value" id="val-last-close">—</div>
+                <div class="metric-sub" id="sub-last-date">—</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Forecast close</div>
+                <div class="metric-value" id="val-forecast-price">—</div>
+                <div class="metric-sub" id="sub-forecast-horizon">—</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Expected change</div>
+                <div class="metric-value" id="val-change">—</div>
+                <div class="metric-sub" id="sub-direction">—</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Model MAPE</div>
+                <div class="metric-value" id="val-mape">—</div>
+                <div class="metric-sub" id="sub-mape">vs naive baseline</div>
+            </div>
         </div>
 
-        <div class="panel">
+        <div class="panel panel-flush">
             <div class="panel-header">
-                <h2 class="panel-title" id="chart-title">Price &amp; Forecast</h2>
+                <h2 class="panel-title" id="chart-title">Price and forecast</h2>
                 <div class="eda-tabs" role="tablist" id="eda-tabs">
                     <button class="eda-tab active" data-chart="close" type="button">Close</button>
                     <button class="eda-tab" data-chart="ohlcv" type="button">Candlestick</button>
-                    <button class="eda-tab" data-chart="ma" type="button">Moving Avg</button>
+                    <button class="eda-tab" data-chart="ma" type="button">Moving avg</button>
                     <button class="eda-tab" data-chart="returns" type="button">Returns</button>
-                    <button class="eda-tab" data-chart="eval" type="button">Actual vs Pred</button>
+                    <button class="eda-tab" data-chart="eval" type="button">Actual vs pred</button>
                     <button class="eda-tab" data-chart="loss" type="button">Loss</button>
                 </div>
             </div>
             <div class="chart-container" id="chart-main">
                 <div class="chart-placeholder" id="placeholder-main">
-                    <div class="placeholder-icon">📈</div>
+                    <svg class="empty-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>
+                    </svg>
                     <p>Collect data to render charts</p>
                 </div>
             </div>
         </div>
 
-        <div class="panel">
+        <div class="panel panel-flush">
             <div class="panel-header">
-                <h2 class="panel-title">Evaluation Metrics</h2>
-                <div class="panel-badge">LSTM vs Naive Baseline (1-step hold-out)</div>
+                <h2 class="panel-title">Evaluation metrics</h2>
+                <span class="panel-meta">LSTM vs naive baseline · 1-step hold-out</span>
             </div>
-            <table class="data-table">
-                <thead><tr><th>Metric</th><th>LSTM</th><th>Naive Baseline</th><th>vs Baseline</th></tr></thead>
-                <tbody id="metrics-tbody">
-                    <tr><td colspan="4" class="table-empty">Train the model to see metrics</td></tr>
-                </tbody>
-            </table>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead><tr><th>Metric</th><th class="num">LSTM</th><th class="num">Naive baseline</th><th class="num">Comparison</th></tr></thead>
+                    <tbody id="metrics-tbody">
+                        <tr><td colspan="4" class="table-empty">Train the model to see metrics</td></tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
     </section>
 
-    <!-- ══════════════ HISTORY ══════════════ -->
+    <!-- HISTORY -->
     <section class="tab-panel" id="panel-history" role="tabpanel">
         <div class="panel actions-bar">
-            <div>
-                <div class="panel-title">Stored Analyses</div>
-                <div class="muted">Every opinion is saved to SQLite. Click any row to reload it.</div>
+            <div class="actions-copy">
+                <div class="panel-title">Stored analyses</div>
+                <div class="muted">Persisted in SQLite. Select any row to reload its full breakdown</div>
             </div>
-            <button class="btn btn-outline" id="btn-refresh-history" type="button">Refresh</button>
+            <button class="btn btn-secondary" id="btn-refresh-history" type="button">Refresh</button>
         </div>
 
-        <div class="panel table-wrap">
+        <div class="panel panel-flush table-wrap">
             <table class="data-table">
                 <thead><tr>
-                    <th>When</th><th>Symbol</th><th>Verdict</th>
-                    <th>Conf.</th><th>Score</th><th>Summary</th><th>Action</th>
+                    <th>Timestamp</th><th>Symbol</th><th>Verdict</th>
+                    <th class="num">Conf.</th><th class="num">Score</th><th>Summary</th><th class="num">Action</th>
                 </tr></thead>
                 <tbody id="history-tbody">
                     <tr><td colspan="7" class="table-empty">No analyses stored yet</td></tr>
@@ -193,8 +219,10 @@
     </section>
 
     <div class="disclaimer-box">
-        <strong>⚠ Academic Disclaimer:</strong> Forecasts and opinions are computed from historical
-        price patterns only. They do not account for news, earnings, or market shocks. Not financial advice.
+        <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
+        </svg>
+        <span>Academic demonstration only. Forecasts and verdicts rely strictly on historical price data and technical indicators, without news, earnings, or macro events. Not financial advice.</span>
     </div>
 </div>
 </div>

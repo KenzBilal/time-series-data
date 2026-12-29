@@ -55,7 +55,7 @@ const Dashboard = (function () {
     btn.disabled = loading;
     if (loading) {
       if (!btn.dataset.origText) btn.dataset.origText = btn.innerHTML;
-      btn.innerHTML = '<span class="btn-icon">⏳</span> ' + esc(label || 'Working…');
+      btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span><span>' + esc(label || 'Working') + '</span>';
     } else if (btn.dataset.origText) {
       btn.innerHTML = btn.dataset.origText;
       delete btn.dataset.origText;
@@ -71,7 +71,7 @@ const Dashboard = (function () {
       ph = document.createElement('div');
       ph.id = 'placeholder-main';
       ph.className = 'chart-placeholder';
-      ph.innerHTML = '<div class="placeholder-icon">📈</div><p></p>';
+      ph.innerHTML = '<svg class="empty-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg><p></p>';
       c.appendChild(ph);
     }
     ph.style.display = 'flex';
@@ -91,18 +91,36 @@ const Dashboard = (function () {
     return body;
   }
 
-  // Deep-merge dark theme defaults WITHOUT clobbering axis titles or ₹ prefixes.
+  // Deep-merge graphite theme defaults WITHOUT clobbering axis titles or ₹ prefixes.
   function mergeLayout(figLayout, height = 400) {
     const src = figLayout || {};
     return {
       ...src,
-      paper_bgcolor: '#0a0d14',
-      plot_bgcolor: '#12161f',
-      font: { family: 'Inter, system-ui, sans-serif', color: '#d1d8e0', size: 12, ...(src.font || {}) },
-      xaxis: { gridcolor: '#1e2535', linecolor: '#1e2535', tickfont: { color: '#6c7a8d' }, ...(src.xaxis || {}) },
-      yaxis: { gridcolor: '#1e2535', linecolor: '#1e2535', tickfont: { color: '#6c7a8d' }, ...(src.yaxis || {}) },
-      legend: { bgcolor: 'rgba(18,22,31,0.8)', bordercolor: '#1e2535', borderwidth: 1, ...(src.legend || {}) },
-      margin: { l: 64, r: 28, t: 54, b: 54, ...(src.margin || {}) },
+      paper_bgcolor: '#19191b',
+      plot_bgcolor: '#19191b',
+      font: { family: 'IBM Plex Sans, system-ui, sans-serif', color: '#ededed', size: 12, ...(src.font || {}) },
+      xaxis: {
+        gridcolor: 'rgba(237,237,237,0.06)',
+        linecolor: 'rgba(237,237,237,0.12)',
+        zerolinecolor: 'rgba(237,237,237,0.12)',
+        tickfont: { family: 'IBM Plex Mono, monospace', color: '#85858b', size: 11 },
+        ...(src.xaxis || {}),
+      },
+      yaxis: {
+        gridcolor: 'rgba(237,237,237,0.06)',
+        linecolor: 'rgba(237,237,237,0.12)',
+        zerolinecolor: 'rgba(237,237,237,0.12)',
+        tickfont: { family: 'IBM Plex Mono, monospace', color: '#85858b', size: 11 },
+        ...(src.yaxis || {}),
+      },
+      legend: {
+        bgcolor: 'rgba(25,25,27,0.9)',
+        bordercolor: 'rgba(237,237,237,0.08)',
+        borderwidth: 1,
+        font: { family: 'IBM Plex Mono, monospace', color: '#a1a1a6', size: 11 },
+        ...(src.legend || {}),
+      },
+      margin: { l: 64, r: 24, t: 48, b: 48, ...(src.margin || {}) },
       height,
       autosize: true,
     };
@@ -308,7 +326,7 @@ const Dashboard = (function () {
       loadHistory();
       loadDataStatus();
       if (wantForecast) loadEval();
-      showAlert(`✓ ${res.symbol} — ${res.opinion.verdict} (${res.opinion.confidence}% confidence) saved`, 'success');
+      showAlert(`${res.symbol} — ${res.opinion.verdict} (${res.opinion.confidence}% confidence) saved`, 'success');
     } catch (e) {
       showAlert(e.message);
     } finally {
@@ -353,10 +371,11 @@ const Dashboard = (function () {
     setHTML('indicators-tbody', IND.map(([k, v]) =>
       `<tr><td>${esc(k)}</td><td class="num">${esc(v)}</td></tr>`).join(''));
 
-    const SYM = { 1: ['▲ Bullish', 'td-good'], '-1': ['▼ Bearish', 'td-bad'], 0: ['— Neutral', 'td-mute'] };
+    const SYM = { 1: ['Bullish', 'td-good'], '-1': ['Bearish', 'td-bad'], 0: ['Neutral', 'td-mute'] };
     setHTML('signals-tbody', (o.signals || []).map(s => {
       const [label, cls] = SYM[s.signal] || SYM[0];
-      return `<tr><td><strong>${esc(s.name.toUpperCase())}</strong></td><td class="num">${esc(s.value ?? '—')}</td>
+      const name = s.name ? s.name.charAt(0).toUpperCase() + s.name.slice(1) : '—';
+      return `<tr><td class="row-sym">${esc(name)}</td><td class="num">${esc(s.value ?? '—')}</td>
               <td class="${cls}">${label}</td><td>${esc(s.note)}</td></tr>`;
     }).join(''));
   }
@@ -393,13 +412,13 @@ const Dashboard = (function () {
       }
       tb.innerHTML = res.analyses.map(a => `
         <tr class="row-link" data-id="${a.id}" title="Click to reload this analysis">
-          <td class="muted">${esc((a.created_at || '').replace('T', ' '))}</td>
-          <td><strong>${esc(a.symbol)}</strong></td>
+          <td class="mono-meta">${esc((a.created_at || '').replace('T', ' '))}</td>
+          <td class="row-sym">${esc(a.symbol)}</td>
           <td><span class="verdict-badge mini ${esc((a.verdict || '').toLowerCase())}">${esc(a.verdict)}</span></td>
           <td class="num">${a.confidence}%</td>
           <td class="num">${a.score >= 0 ? '+' : ''}${Number(a.score).toFixed(2)}</td>
           <td class="muted summary-cell">${esc(a.summary || '')}</td>
-          <td><button type="button" class="btn-icon-danger" data-delete-id="${a.id}" title="Delete entry" aria-label="Delete analysis #${a.id}">✕</button></td>
+          <td class="num"><button type="button" class="btn-icon-danger" data-delete-id="${a.id}" title="Delete entry" aria-label="Delete analysis #${a.id}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></td>
         </tr>`).join('');
     } catch (e) {
       const tb = el('history-tbody');
@@ -426,7 +445,7 @@ const Dashboard = (function () {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ticker: currentTicker }),
       });
-      showAlert(`✓ Collected ${res.rows} candles for ${res.ticker} (${res.date_range?.from} → ${res.date_range?.to})`, 'success');
+      showAlert(`Collected ${res.rows} candles for ${res.ticker} (${res.date_range?.from} to ${res.date_range?.to})`, 'success');
       if (res.last_close != null) setText('val-last-close', money(res.last_close));
       await loadDataStatus();
       renderActiveChart();
@@ -445,7 +464,7 @@ const Dashboard = (function () {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ticker: currentTicker }),
       });
-      showAlert(`✓ Trained ${res.epochs_run} epochs · MAE ₹${res.test_mae?.toFixed(2)} · MAPE ${res.test_mape?.toFixed(2)}%`, 'success');
+      showAlert(`Trained ${res.epochs_run} epochs · MAE ₹${res.test_mae?.toFixed(2)} · MAPE ${res.test_mape?.toFixed(2)}%`, 'success');
       await loadDataStatus();
       await loadEval();
       renderActiveChart();
@@ -461,7 +480,7 @@ const Dashboard = (function () {
       const res = await api(`/api/forecast?ticker=${encodeURIComponent(currentTicker)}&days=${currentHorizon}`);
       renderForecastChart(res);
       updateCards(res);
-      showAlert(`✓ Generated ${res.days}-session forecast for ${res.ticker}`, 'success');
+      showAlert(`Generated ${res.days}-session forecast for ${res.ticker}`, 'success');
     } catch (e) { showAlert(e.message); }
     finally { setButtonLoading('btn-forecast', false); busy = false; }
   }
@@ -485,7 +504,7 @@ const Dashboard = (function () {
   async function loadEdaChart(type) {
     try {
       const res = await api(`/api/eda?ticker=${encodeURIComponent(currentTicker)}&chart=${encodeURIComponent(type)}`);
-      setText('chart-title', 'Price & Evaluation Charts');
+      setText('chart-title', 'Price and evaluation');
       paint(res.chart, 400);
     } catch (e) {
       showChartPlaceholder(e.message);
@@ -504,8 +523,8 @@ const Dashboard = (function () {
         y: h.map(p => p.close),
         type: 'scatter',
         mode: 'lines',
-        name: 'Recent Close',
-        line: { color: '#00c896', width: 2 },
+        name: 'Recent close',
+        line: { color: '#4cc38a', width: 2 },
         hovertemplate: '<b>%{x}</b><br>₹%{y:,.2f}<extra></extra>',
       });
     }
@@ -514,24 +533,24 @@ const Dashboard = (function () {
       y: [res.last_known_close, ...f.map(p => p.predicted_close)],
       type: 'scatter',
       mode: 'lines+markers',
-      name: `LSTM Forecast (${res.days}d)`,
-      line: { color: '#3b82f6', width: 2.5, dash: 'dash' },
-      marker: { size: 4, color: '#3b82f6' },
+      name: `LSTM forecast (${res.days}d)`,
+      line: { color: '#a1a1a6', width: 2, dash: 'dash' },
+      marker: { size: 4, color: '#a1a1a6' },
       hovertemplate: '<b>%{x}</b><br>Forecast ₹%{y:,.2f}<extra></extra>',
     });
 
-    setText('chart-title', `${res.ticker} — ${res.days}-Session Forecast`);
+    setText('chart-title', `${res.ticker} — ${res.days}-session forecast`);
     paint({
       data: traces,
       layout: {
-        title: { text: `${res.company} (${res.ticker}) — ${res.days}-Session LSTM Forecast`, font: { size: 14, color: '#d1d8e0' } },
+        title: { text: `${res.company} (${res.ticker}) — ${res.days}-session LSTM forecast`, font: { size: 13, color: '#ededed', family: 'IBM Plex Sans, sans-serif' } },
         xaxis: { title: 'Date' },
-        yaxis: { title: 'Close Price (₹)', tickprefix: '₹' },
+        yaxis: { title: 'Close price (₹)', tickprefix: '₹' },
         shapes: [{
           type: 'line',
           x0: res.last_known_date, x1: res.last_known_date,
           y0: 0, y1: 1, yref: 'paper',
-          line: { color: '#6c7a8d', width: 1, dash: 'dot' },
+          line: { color: '#85858b', width: 1, dash: 'dot' },
         }],
       },
     }, 400);
@@ -548,7 +567,7 @@ const Dashboard = (function () {
       c.textContent = pct(res.change_pct);
       c.className = 'metric-value ' + (res.change_pct >= 0 ? 'positive' : 'negative');
     }
-    setText('sub-direction', res.direction === 'up' ? '▲ Upward projection' : '▼ Downward projection');
+    setText('sub-direction', res.direction === 'up' ? 'Upward projection vs last close' : 'Downward projection vs last close');
   }
 
   function renderMetricsTable(res) {
@@ -558,21 +577,21 @@ const Dashboard = (function () {
     const imp = (lv, bv) => {
       if (lv == null || bv == null || !bv) return '—';
       const d = (bv - lv) / bv * 100;
-      return `<span class="${d >= 0 ? 'td-good' : 'td-bad'}">${d >= 0 ? '↓ ' + Math.abs(d).toFixed(1) + '% better' : '↑ ' + Math.abs(d).toFixed(1) + '% worse'}</span>`;
+      return `<span class="${d >= 0 ? 'td-good' : 'td-bad'}">${d >= 0 ? Math.abs(d).toFixed(1) + '% lower' : Math.abs(d).toFixed(1) + '% higher'}</span>`;
     };
     const cls = (lv, bv) => (lv != null && bv != null && lv <= bv) ? 'td-good' : 'td-bad';
     tb.innerHTML = `
-      <tr><td><strong>MAE</strong> <small class="muted">(₹ avg error)</small></td>
+      <tr><td class="row-sym">MAE <span class="muted">(₹ avg error)</span></td>
           <td class="num ${cls(l.mae, b.mae)}">₹${(l.mae ?? 0).toFixed(2)}</td>
-          <td class="num">₹${(b.mae ?? 0).toFixed(2)}</td><td>${imp(l.mae, b.mae)}</td></tr>
-      <tr><td><strong>RMSE</strong> <small class="muted">(₹ large errors)</small></td>
+          <td class="num">₹${(b.mae ?? 0).toFixed(2)}</td><td class="num">${imp(l.mae, b.mae)}</td></tr>
+      <tr><td class="row-sym">RMSE <span class="muted">(₹ large errors)</span></td>
           <td class="num ${cls(l.rmse, b.rmse)}">₹${(l.rmse ?? 0).toFixed(2)}</td>
-          <td class="num">₹${(b.rmse ?? 0).toFixed(2)}</td><td>${imp(l.rmse, b.rmse)}</td></tr>
-      <tr><td><strong>MAPE</strong> <small class="muted">(% scale-free)</small></td>
+          <td class="num">₹${(b.rmse ?? 0).toFixed(2)}</td><td class="num">${imp(l.rmse, b.rmse)}</td></tr>
+      <tr><td class="row-sym">MAPE <span class="muted">(% scale-free)</span></td>
           <td class="num ${cls(l.mape, b.mape)}">${(l.mape ?? 0).toFixed(2)}%</td>
-          <td class="num">${(b.mape ?? 0).toFixed(2)}%</td><td>${imp(l.mape, b.mape)}</td></tr>`;
+          <td class="num">${(b.mape ?? 0).toFixed(2)}%</td><td class="num">${imp(l.mape, b.mape)}</td></tr>`;
     setText('val-mape', `${(l.mape ?? 0).toFixed(2)}%`);
-    setText('sub-mape', l.mape <= b.mape ? 'Beats naive baseline' : 'Baseline is lower');
+    setText('sub-mape', l.mape <= b.mape ? 'Lower than naive baseline' : 'Higher than naive baseline');
   }
 
   // ── Events ───────────────────────────────────────────────────────────
@@ -611,13 +630,22 @@ const Dashboard = (function () {
       const row = e.target.closest('.row-link');
       if (row) loadOpinionFor(row.dataset.id);
     });
+
+    // `/` focuses the instrument search box (signature shortcut)
+    document.addEventListener('keydown', e => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      e.preventDefault();
+      el('symbol-search')?.focus();
+    });
   }
 
   // ── OAuth query feedback ─────────────────────────────────────────────
   function checkOAuthFeedback() {
     const params = new URLSearchParams(window.location.search);
     if (params.get('auth_success') === '1') {
-      showAlert('✓ Connected to Upstox successfully.', 'success');
+      showAlert('Connected to Upstox', 'success');
     } else if (params.get('auth_error') === 'csrf') {
       showAlert('Upstox login rejected (security check failed). Please try again.');
     } else if (params.get('auth_error')) {

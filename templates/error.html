@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Error {{ code }} · Time Series Data{% endblock %}
+{% block title %}Error {{ code }} — Time Series Data{% endblock %}
 
 {% block content %}
 <div class="error-page">
     <div class="error-code">{{ code }}</div>
     <p class="error-msg">{{ message }}</p>
     <div class="error-actions">
-        <a href="{{ url_for('index') }}" class="btn btn-outline">Back to Home</a>
-        <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Open Dashboard</a>
+        <a href="{{ url_for('index') }}" class="btn btn-secondary">Back to overview</a>
+        <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Open dashboard</a>
     </div>
 </div>
 {% endblock %}
