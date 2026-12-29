@@ -40,3 +40,9 @@ def test_cross_site(client):
     assert client.post("/api/analyze",headers={**AUTH,"Sec-Fetch-Site":"cross-site"},json={}).status_code==403
 def test_broker_rejects_bad_symbol(client):
     assert client.post("/api/analyze",headers=AUTH,json={"symbol":"../../x","source":"broker","horizon":7}).status_code==400
+
+def test_configurable_username(client, monkeypatch):
+    monkeypatch.setenv("DEMO_USERNAME","collage")
+    assert client.get("/dashboard",headers=AUTH).status_code==401
+    auth={"Authorization":"Basic "+base64.b64encode(b"collage:test-secret").decode()}
+    assert client.get("/dashboard",headers=auth).status_code==200

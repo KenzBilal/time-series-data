@@ -19,7 +19,7 @@ def gate():
     expected=os.environ.get("DEMO_PASSWORD_HASH","")
     a=request.authorization
     if len(expected)!=64:return fail("Private deployment not configured.",503)
-    good=a and a.type=="basic" and hmac.compare_digest((a.username or "").encode(),b"college") and hmac.compare_digest(hashlib.sha256((a.password or "").encode()).hexdigest(),expected)
+    good=a and a.type=="basic" and hmac.compare_digest((a.username or "").encode(),os.environ.get("DEMO_USERNAME","college").encode()) and hmac.compare_digest(hashlib.sha256((a.password or "").encode()).hexdigest(),expected)
     if not good:return "Private academic demonstration. Login required.",401,{"WWW-Authenticate":'Basic realm="Time Series Data", charset="UTF-8"'}
     if request.headers.get("Sec-Fetch-Site")=="cross-site" and request.path.startswith("/api/"):return fail("Cross-site API request rejected.",403)
     if request.path.startswith("/api/") and request.method=="POST" and request.headers.get("Origin"):
