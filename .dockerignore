@@ -1,0 +1,23 @@
+# Secrets and local DB — never bake into Docker image
+.env
+data/analyses.db
+data/analyses.db-wal
+data/analyses.db-shm
+
+# Local Python / dev artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+.gitignore
+.superpowers/
+docs/
+tests/
+notebooks/
+scripts/
+*.md
+.DS_Store
+.idea/
+.vscode/
